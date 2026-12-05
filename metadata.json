@@ -1,0 +1,6 @@
+{
+  "name": "BIST Analiz",
+  "description": "Borsa İstanbul hisse senetleri için canlı teknik analiz, alım bölgesi, satım hedefleri ve zarar kes seviyeleri.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

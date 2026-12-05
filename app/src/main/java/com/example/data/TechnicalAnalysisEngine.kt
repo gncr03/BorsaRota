@@ -1,0 +1,1085 @@
+package com.example.data
+
+import com.example.model.AnalysisTimeframe
+import com.example.model.BistStockInfo
+import com.example.model.BreakoutStage
+import com.example.model.Candle
+import com.example.model.IndicatorReading
+import com.example.model.IndicatorSignal
+import com.example.model.PreBreakoutCatalyst
+import com.example.model.PreBreakoutSetup
+import com.example.model.RiskProfile
+import com.example.model.SignalAction
+import com.example.model.StockAnalysis
+import com.example.model.SupportResistanceLevels
+import com.example.model.TradePlan
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+object TechnicalAnalysisEngine {
+
+    fun analyze(
+        stock: BistStockInfo,
+        candles: List<Candle>,
+        livePrice: Double?,
+        previousCloseMeta: Double?,
+        dayHighMeta: Double?,
+        dayLowMeta: Double?,
+        liveVolumeMeta: Long?,
+        timeframe: AnalysisTimeframe,
+        riskProfile: RiskProfile,
+        benchmark20dReturnPct: Double? = null,
+        nowMillis: Long = System.currentTimeMillis()
+    ): StockAnalysis {
+        require(candles.size >= 15) { "Teknik analiz için en az 15 mum verisi gereklidir." }
+
+        val closes = candles.map { it.close }
+        val latestCandle = candles.last()
+        val currentPrice = roundPrice(livePrice?.takeIf { it > 0.0 } ?: latestCandle.close)
+        val prevClose = roundPrice(
+            previousCloseMeta?.takeIf { it > 0.0 }
+                ?: candles.getOrNull(candles.size - 2)?.close
+                ?: currentPrice
+        )
+        val changeAmount = roundPrice(currentPrice - prevClose)
+        val changePercent = if (prevClose > 0.0) ((currentPrice - prevClose) / prevClose) * 100.0 else 0.0
+
+        val ema20Series = calculateEmaSeries(closes, 20)
+        val ema50Series = calculateEmaSeries(closes, 50)
+        val ema200Series = calculateEmaSeries(closes, 200)
+
+        val ema20 = ema20Series.lastOrNull() ?: currentPrice
+        val ema50 = ema50Series.lastOrNull() ?: ema20
+        val ema200 = ema200Series.lastOrNull()
+
+        val rsi14 = calculateRsi14(closes)
+        val macd = calculateMacd(closes)
+        val bollinger = calculateBollingerBands(closes, 20, 2.0)
+        val atr14 = max(calculateAtr14(candles), currentPrice * 0.012)
+
+        val avgVolume20 = candles.takeLast(min(20, candles.size))
+            .map { it.volume.toDouble() }
+            .average()
+            .coerceAtLeast(1.0)
+        val latestVolume = liveVolumeMeta?.takeIf { it > 0L } ?: latestCandle.volume
+        val volumeRatio = latestVolume / avgVolume20
+
+        val effectiveDayHigh = roundPrice(dayHighMeta?.takeIf { it > 0.0 } ?: latestCandle.high)
+        val effectiveDayLow = roundPrice(dayLowMeta?.takeIf { it > 0.0 } ?: latestCandle.low)
+
+        val typicalPriceLatest = (effectiveDayHigh + effectiveDayLow + currentPrice) / 3.0
+        val turnoverTl = typicalPriceLatest * latestVolume.toDouble()
+        val netMoneyFlowTl = calculateSessionNetMoneyFlow(
+            high = effectiveDayHigh,
+            low = effectiveDayLow,
+            close = currentPrice,
+            previousClose = prevClose,
+            turnoverTl = turnoverTl
+        )
+        val fiveDayMoneyFlowTl = calculateMultiDayMoneyFlow(candles, days = 5)
+        val mfi14 = calculateMfi14(candles)
+
+        val levels = calculateSupportResistance(candles, currentPrice, atr14)
+        val tradePlan = buildTradePlan(
+            currentPrice = currentPrice,
+            ema20 = ema20,
+            ema50 = ema50,
+            bollinger = bollinger,
+            atr14 = atr14,
+            levels = levels,
+            riskProfile = riskProfile
+        )
+
+        val indicatorBreakdown = buildIndicatorsAndScore(
+            currentPrice = currentPrice,
+            ema20 = ema20,
+            ema50 = ema50,
+            ema200 = ema200,
+            rsi14 = rsi14,
+            mfi14 = mfi14,
+            macd = macd,
+            bollinger = bollinger,
+            atr14 = atr14,
+            volumeRatio = volumeRatio,
+            changePercent = changePercent,
+            tradePlan = tradePlan
+        )
+
+        val preBreakout = computePreBreakoutSetup(
+            candles = candles,
+            closes = closes,
+            currentPrice = currentPrice,
+            changePercent = changePercent,
+            ema20Series = ema20Series,
+            ema50Series = ema50Series,
+            rsi14 = rsi14,
+            macd = macd,
+            bollinger = bollinger,
+            atr14 = atr14,
+            fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
+            turnoverTl = turnoverTl,
+            volumeRatio = volumeRatio,
+            levels = levels,
+            tradePlan = tradePlan,
+            benchmark20dReturnPct = benchmark20dReturnPct
+        )
+
+        val action = scoreToAction(indicatorBreakdown.score)
+        val summaryText = buildTurkishSummary(
+            symbol = stock.symbol,
+            currentPrice = currentPrice,
+            action = action,
+            rsi14 = rsi14,
+            ema20 = ema20,
+            ema50 = ema50,
+            macdHistogram = macd.histogram,
+            tradePlan = tradePlan,
+            preBreakout = preBreakout
+        )
+
+        return StockAnalysis(
+            symbol = stock.symbol,
+            displayName = stock.name,
+            sector = stock.sector,
+            timeframe = timeframe,
+            riskProfile = riskProfile,
+            currentPrice = currentPrice,
+            previousClose = prevClose,
+            changeAmount = changeAmount,
+            changePercent = changePercent,
+            dayHigh = effectiveDayHigh,
+            dayLow = effectiveDayLow,
+            volume = latestVolume,
+            avgVolume20 = avgVolume20,
+            turnoverTl = turnoverTl,
+            netMoneyFlowTl = netMoneyFlowTl,
+            fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
+            mfi14 = mfi14,
+            candles = candles,
+            ema20Series = ema20Series,
+            ema50Series = ema50Series,
+            rsi14 = rsi14,
+            macdLine = macd.macdLine,
+            macdSignal = macd.signalLine,
+            macdHistogram = macd.histogram,
+            bollingerUpper = roundPrice(bollinger.upper),
+            bollingerMiddle = roundPrice(bollinger.middle),
+            bollingerLower = roundPrice(bollinger.lower),
+            atr14 = roundPrice(atr14),
+            score = indicatorBreakdown.score,
+            action = action,
+            tradePlan = tradePlan,
+            levels = levels,
+            indicators = indicatorBreakdown.readings,
+            preBreakout = preBreakout,
+            summaryText = summaryText,
+            lastUpdatedMillis = nowMillis
+        )
+    }
+
+    fun calculateEmaSeries(values: List<Double>, period: Int): List<Double?> {
+        if (values.size < period || period <= 0) return List(values.size) { null }
+        val result = MutableList<Double?>(values.size) { null }
+        val multiplier = 2.0 / (period + 1.0)
+        var ema = values.subList(0, period).average()
+        result[period - 1] = ema
+        for (i in period until values.size) {
+            ema = (values[i] - ema) * multiplier + ema
+            result[i] = ema
+        }
+        return result
+    }
+
+    fun calculateRsi14(closes: List<Double>, period: Int = 14): Double {
+        if (closes.size <= period) return 50.0
+        var gainSum = 0.0
+        var lossSum = 0.0
+        for (i in 1..period) {
+            val delta = closes[i] - closes[i - 1]
+            if (delta >= 0.0) gainSum += delta else lossSum += -delta
+        }
+        var avgGain = gainSum / period
+        var avgLoss = lossSum / period
+        for (i in (period + 1) until closes.size) {
+            val delta = closes[i] - closes[i - 1]
+            val gain = if (delta > 0.0) delta else 0.0
+            val loss = if (delta < 0.0) -delta else 0.0
+            avgGain = ((avgGain * (period - 1)) + gain) / period
+            avgLoss = ((avgLoss * (period - 1)) + loss) / period
+        }
+        if (avgLoss == 0.0) return if (avgGain == 0.0) 50.0 else 100.0
+        val rs = avgGain / avgLoss
+        return (100.0 - (100.0 / (1.0 + rs))).coerceIn(0.0, 100.0)
+    }
+
+    data class MacdResult(
+        val macdLine: Double,
+        val signalLine: Double,
+        val histogram: Double,
+        val prevHistogram: Double
+    )
+
+    fun calculateMacd(closes: List<Double>): MacdResult {
+        if (closes.size < 27) return MacdResult(0.0, 0.0, 0.0, 0.0)
+        val ema12 = calculateEmaSeries(closes, 12)
+        val ema26 = calculateEmaSeries(closes, 26)
+        val macdSeries = mutableListOf<Double>()
+        for (i in closes.indices) {
+            val fast = ema12[i]
+            val slow = ema26[i]
+            if (fast != null && slow != null) {
+                macdSeries.add(fast - slow)
+            }
+        }
+        if (macdSeries.isEmpty()) return MacdResult(0.0, 0.0, 0.0, 0.0)
+        val signalSeries = calculateEmaSeries(macdSeries, min(9, macdSeries.size))
+        val latestMacd = macdSeries.last()
+        val latestSignal = signalSeries.lastOrNull() ?: latestMacd
+        val latestHist = latestMacd - latestSignal
+        val prevMacd = macdSeries.getOrNull(macdSeries.size - 2) ?: latestMacd
+        val prevSig = signalSeries.getOrNull(signalSeries.size - 2) ?: latestSignal
+        val prevHist = prevMacd - prevSig
+        return MacdResult(latestMacd, latestSignal, latestHist, prevHist)
+    }
+
+    data class BollingerResult(
+        val upper: Double,
+        val middle: Double,
+        val lower: Double,
+        val percentB: Double
+    )
+
+    fun calculateBollingerBands(
+        closes: List<Double>,
+        period: Int = 20,
+        stdDevMult: Double = 2.0
+    ): BollingerResult {
+        val window = closes.takeLast(min(period, closes.size))
+        val mean = window.average()
+        val variance = window.map { (it - mean) * (it - mean) }.average()
+        val stdDev = sqrt(variance)
+        val upper = mean + stdDevMult * stdDev
+        val lower = max(0.01, mean - stdDevMult * stdDev)
+        val latest = closes.last()
+        val width = upper - lower
+        val percentB = if (width > 1e-6) ((latest - lower) / width).coerceIn(-0.2, 1.2) else 0.5
+        return BollingerResult(upper, mean, lower, percentB)
+    }
+
+    fun calculateAtr14(candles: List<Candle>, period: Int = 14): Double {
+        if (candles.size < 2) return 0.0
+        val trueRanges = mutableListOf<Double>()
+        for (i in 1 until candles.size) {
+            val cur = candles[i]
+            val prevClose = candles[i - 1].close
+            val tr = max(
+                cur.high - cur.low,
+                max(abs(cur.high - prevClose), abs(cur.low - prevClose))
+            )
+            trueRanges.add(tr)
+        }
+        val effectivePeriod = min(period, trueRanges.size)
+        var atr = trueRanges.subList(0, effectivePeriod).average()
+        for (i in effectivePeriod until trueRanges.size) {
+            atr = ((atr * (effectivePeriod - 1)) + trueRanges[i]) / effectivePeriod
+        }
+        return atr
+    }
+
+    fun calculateSessionNetMoneyFlow(
+        high: Double,
+        low: Double,
+        close: Double,
+        previousClose: Double,
+        turnoverTl: Double
+    ): Double {
+        if (turnoverTl <= 0.0) return 0.0
+        val range = high - low
+        val mfm = if (range > 1e-6) {
+            (((close - low) - (high - close)) / range).coerceIn(-1.0, 1.0)
+        } else {
+            when {
+                close > previousClose -> 0.5
+                close < previousClose -> -0.5
+                else -> 0.0
+            }
+        }
+        return turnoverTl * mfm
+    }
+
+    fun calculateMultiDayMoneyFlow(candles: List<Candle>, days: Int = 5): Double {
+        if (candles.isEmpty()) return 0.0
+        val start = max(0, candles.size - days)
+        var sum = 0.0
+        for (i in start until candles.size) {
+            val c = candles[i]
+            val prevClose = candles.getOrNull(i - 1)?.close ?: c.open
+            val typical = (c.high + c.low + c.close) / 3.0
+            val turnover = typical * c.volume.toDouble()
+            sum += calculateSessionNetMoneyFlow(c.high, c.low, c.close, prevClose, turnover)
+        }
+        return sum
+    }
+
+    fun calculateMfi14(candles: List<Candle>, period: Int = 14): Double {
+        if (candles.size <= period) return 50.0
+        var positiveFlow = 0.0
+        var negativeFlow = 0.0
+        val start = candles.size - period
+        for (i in start until candles.size) {
+            val cur = candles[i]
+            val prev = candles[i - 1]
+            val curTp = (cur.high + cur.low + cur.close) / 3.0
+            val prevTp = (prev.high + prev.low + prev.close) / 3.0
+            val rawFlow = curTp * cur.volume.toDouble()
+            if (curTp >= prevTp) positiveFlow += rawFlow else negativeFlow += rawFlow
+        }
+        if (negativeFlow <= 1e-6) return if (positiveFlow <= 1e-6) 50.0 else 100.0
+        val ratio = positiveFlow / negativeFlow
+        return (100.0 - (100.0 / (1.0 + ratio))).coerceIn(0.0, 100.0)
+    }
+
+    private fun calculateSupportResistance(
+        candles: List<Candle>,
+        currentPrice: Double,
+        atr14: Double
+    ): SupportResistanceLevels {
+        val recent20 = candles.takeLast(min(20, candles.size))
+        val recent60 = candles.takeLast(min(60, candles.size))
+
+        val high20 = recent20.maxOf { it.high }
+        val low20 = recent20.minOf { it.low }
+        val high60 = recent60.maxOf { it.high }
+        val low60 = recent60.minOf { it.low }
+
+        val pivot = (high20 + low20 + currentPrice) / 3.0
+        val rawS1 = (2.0 * pivot) - high20
+        val rawR1 = (2.0 * pivot) - low20
+        val rawS2 = pivot - (high20 - low20)
+        val rawR2 = pivot + (high20 - low20)
+
+        val s1 = min(rawS1, currentPrice - 0.35 * atr14).coerceAtLeast(low60 * 0.92)
+        val s2 = min(rawS2, s1 - 0.9 * atr14).coerceAtLeast(0.01)
+        val r1 = max(rawR1, currentPrice + 0.45 * atr14)
+        val r2 = max(max(rawR2, high60), r1 + 1.0 * atr14)
+
+        return SupportResistanceLevels(
+            s2 = roundPrice(s2),
+            s1 = roundPrice(s1),
+            pivot = roundPrice(pivot),
+            r1 = roundPrice(r1),
+            r2 = roundPrice(r2),
+            swingLow20 = roundPrice(low20),
+            swingHigh20 = roundPrice(high20)
+        )
+    }
+
+    private fun buildTradePlan(
+        currentPrice: Double,
+        ema20: Double,
+        ema50: Double,
+        bollinger: BollingerResult,
+        atr14: Double,
+        levels: SupportResistanceLevels,
+        riskProfile: RiskProfile
+    ): TradePlan {
+        // Gather candidate structural supports at or near currentPrice
+        val supportCandidates = listOf(
+            levels.s1,
+            levels.swingLow20,
+            ema20,
+            ema50,
+            bollinger.lower
+        ).filter { it > 0.0 && it <= currentPrice * 1.015 }
+
+        val maxPullbackFactor = when (riskProfile) {
+            RiskProfile.CONSERVATIVE -> 2.1
+            RiskProfile.BALANCED -> 1.5
+            RiskProfile.AGGRESSIVE -> 0.95
+        }
+
+        val nearestSupport = supportCandidates
+            .filter { currentPrice - it <= atr14 * maxPullbackFactor }
+            .maxOrNull()
+            ?: (currentPrice - atr14 * (maxPullbackFactor * 0.55))
+
+        val halfZone = max(atr14 * (riskProfile.buyZoneWidthAtr / 2.0), currentPrice * 0.005)
+        var buyZoneLow = (nearestSupport - halfZone).coerceAtLeast(currentPrice * 0.78).coerceAtLeast(0.01)
+        var buyZoneHigh = (nearestSupport + halfZone).coerceAtMost(currentPrice * 1.015)
+
+        if (buyZoneHigh <= buyZoneLow) {
+            buyZoneHigh = buyZoneLow + max(atr14 * 0.35, currentPrice * 0.008)
+        }
+
+        val idealEntry = (buyZoneLow + buyZoneHigh) / 2.0
+        val stopLoss = (buyZoneLow - atr14 * riskProfile.stopAtrMultiplier)
+            .coerceAtLeast(0.01)
+            .coerceAtMost(buyZoneLow - max(currentPrice * 0.01, 0.02))
+
+        val riskPerShare = max(idealEntry - stopLoss, currentPrice * 0.012)
+
+        val resistanceCandidates = listOf(
+            levels.r1,
+            levels.swingHigh20,
+            bollinger.upper,
+            levels.r2
+        ).filter { it > buyZoneHigh + riskPerShare * 0.8 }
+
+        val minTarget1 = max(currentPrice, buyZoneHigh) + riskPerShare * riskProfile.minRiskRewardTp1
+        val nearestResistance = resistanceCandidates
+            .filter { it >= minTarget1 * 0.96 }
+            .minOrNull()
+
+        val target1 = max(nearestResistance ?: minTarget1, minTarget1)
+        val extendedTarget = max(
+            levels.r2,
+            idealEntry + riskPerShare * riskProfile.target2Multiplier
+        )
+        val target2 = max(extendedTarget, target1 + max(atr14 * 1.25, riskPerShare * 0.85))
+
+        val rBuyLow = roundPrice(buyZoneLow)
+        val rBuyHigh = roundPrice(max(buyZoneHigh, rBuyLow + 0.02))
+        val rEntry = roundPrice((rBuyLow + rBuyHigh) / 2.0)
+        val rStop = roundPrice(min(stopLoss, rBuyLow - 0.02).coerceAtLeast(0.01))
+        val rTarget1 = roundPrice(max(target1, rBuyHigh + 0.04))
+        val rTarget2 = roundPrice(max(target2, rTarget1 + 0.04))
+
+        val finalRisk = max(rEntry - rStop, 0.01)
+        val rr1 = (rTarget1 - rEntry) / finalRisk
+        val rr2 = (rTarget2 - rEntry) / finalRisk
+
+        val upsideTp1Pct = ((rTarget1 - rEntry) / rEntry) * 100.0
+        val upsideTp2Pct = ((rTarget2 - rEntry) / rEntry) * 100.0
+        val riskPct = ((rEntry - rStop) / rEntry) * 100.0
+
+        val isInBuyZone = currentPrice in (rBuyLow * 0.995)..(rBuyHigh * 1.008)
+        val isAtSellTarget = currentPrice >= rTarget1 * 0.985
+
+        val distanceToBuyZonePct = when {
+            isInBuyZone -> 0.0
+            currentPrice > rBuyHigh -> ((rBuyHigh - currentPrice) / currentPrice) * 100.0
+            else -> ((rBuyLow - currentPrice) / currentPrice) * 100.0
+        }
+
+        val entryStatusLabel = when {
+            isAtSellTarget -> "Satım Hedefinde"
+            isInBuyZone -> "Alım Bölgesinde"
+            currentPrice < rBuyLow -> "Destek Altında (Temkinli)"
+            abs(distanceToBuyZonePct) <= 2.5 -> "Alım Bölgesine Yakın"
+            else -> "Geri Çekilme Beklenebilir"
+        }
+
+        return TradePlan(
+            buyZoneLow = rBuyLow,
+            buyZoneHigh = rBuyHigh,
+            idealEntry = rEntry,
+            target1 = rTarget1,
+            target2 = rTarget2,
+            stopLoss = rStop,
+            riskRewardTp1 = rr1,
+            riskRewardTp2 = rr2,
+            upsideTp1Pct = upsideTp1Pct,
+            upsideTp2Pct = upsideTp2Pct,
+            riskPct = riskPct,
+            distanceToBuyZonePct = distanceToBuyZonePct,
+            entryStatusLabel = entryStatusLabel,
+            isCurrentlyInBuyZone = isInBuyZone,
+            isCurrentlyAtSellTarget = isAtSellTarget
+        )
+    }
+
+    private data class IndicatorBreakdown(
+        val score: Int,
+        val readings: List<IndicatorReading>
+    )
+
+    private fun buildIndicatorsAndScore(
+        currentPrice: Double,
+        ema20: Double,
+        ema50: Double,
+        ema200: Double?,
+        rsi14: Double,
+        mfi14: Double,
+        macd: MacdResult,
+        bollinger: BollingerResult,
+        atr14: Double,
+        volumeRatio: Double,
+        changePercent: Double,
+        tradePlan: TradePlan
+    ): IndicatorBreakdown {
+        var score = 0
+        val readings = mutableListOf<IndicatorReading>()
+
+        // 1. RSI (14) — weight up to +/- 24
+        val rsiSignal: IndicatorSignal
+        val rsiNote: String
+        when {
+            rsi14 <= 32.0 -> {
+                score += 24
+                rsiSignal = IndicatorSignal.BULLISH
+                rsiNote = "Aşırı satım bölgesinde tepki alımı potansiyeli"
+            }
+            rsi14 <= 45.0 -> {
+                score += 12
+                rsiSignal = IndicatorSignal.BULLISH
+                rsiNote = "Alım için sağlıklı momentum bölgesi"
+            }
+            rsi14 < 62.0 -> {
+                score += 4
+                rsiSignal = IndicatorSignal.NEUTRAL
+                rsiNote = "Dengeli momentum seyri"
+            }
+            rsi14 < 72.0 -> {
+                score -= 10
+                rsiSignal = IndicatorSignal.NEUTRAL
+                rsiNote = "Yükseliş yorgunluğu, kâr satışı izlenmeli"
+            }
+            else -> {
+                score -= 24
+                rsiSignal = IndicatorSignal.BEARISH
+                rsiNote = "Aşırı alım bölgesi, dirençte kâr realizasyonu riski"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "RSI (14)",
+                valueFormatted = String.format(Locale("tr", "TR"), "%.1f", rsi14),
+                signal = rsiSignal,
+                note = rsiNote
+            )
+        )
+
+        // 2. MACD (12, 26, 9) — weight up to +/- 22
+        val macdRising = macd.histogram > macd.prevHistogram
+        val macdSignal: IndicatorSignal
+        val macdNote: String
+        when {
+            macd.histogram > 0.0 && macdRising -> {
+                score += 22
+                macdSignal = IndicatorSignal.BULLISH
+                macdNote = "Pozitif bölgede güçlenen alım ivmesi"
+            }
+            macd.histogram > 0.0 -> {
+                score += 10
+                macdSignal = IndicatorSignal.BULLISH
+                macdNote = "Sinyal çizgisi üzerinde pozitif görünüm"
+            }
+            macd.histogram <= 0.0 && macdRising -> {
+                score += 4
+                macdSignal = IndicatorSignal.NEUTRAL
+                macdNote = "Negatif ivme zayıflıyor, dönüş sinyali aranıyor"
+            }
+            else -> {
+                score -= 20
+                macdSignal = IndicatorSignal.BEARISH
+                macdNote = "Satış baskısı hakim, sinyal çizgisi altında"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "MACD (12,26)",
+                valueFormatted = String.format(Locale("tr", "TR"), "%+.2f", macd.histogram),
+                signal = macdSignal,
+                note = macdNote
+            )
+        )
+
+        // 3. Trend EMA 20 / EMA 50 — weight up to +/- 24
+        val emaSignal: IndicatorSignal
+        val emaNote: String
+        when {
+            currentPrice > ema20 && ema20 > ema50 -> {
+                score += 24
+                emaSignal = IndicatorSignal.BULLISH
+                emaNote = "Fiyat EMA 20 ve EMA 50 üzerinde yükseliş trendinde"
+            }
+            currentPrice > ema50 -> {
+                score += 10
+                emaSignal = IndicatorSignal.BULLISH
+                emaNote = "Orta vadeli EMA 50 desteği korunuyor"
+            }
+            currentPrice < ema20 && ema20 < ema50 -> {
+                score -= 22
+                emaSignal = IndicatorSignal.BEARISH
+                emaNote = "Düşüş trendi baskısı, ortalamaların altında"
+            }
+            else -> {
+                score -= 6
+                emaSignal = IndicatorSignal.NEUTRAL
+                emaNote = "Yatay geçiş ve karar aşaması"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "EMA 20 / 50",
+                valueFormatted = "${formatTlShort(ema20)} / ${formatTlShort(ema50)}",
+                signal = emaSignal,
+                note = emaNote
+            )
+        )
+
+        // 4. Bollinger Bands (20, 2) — weight up to +/- 16
+        val bbSignal: IndicatorSignal
+        val bbNote: String
+        when {
+            bollinger.percentB <= 0.22 -> {
+                score += 16
+                bbSignal = IndicatorSignal.BULLISH
+                bbNote = "Alt banda yakın, destekten toparlanma bölgesi"
+            }
+            bollinger.percentB >= 0.85 -> {
+                score -= 16
+                bbSignal = IndicatorSignal.BEARISH
+                bbNote = "Üst banda dayandı, kâr satışı bölgesi"
+            }
+            else -> {
+                score += 2
+                bbSignal = IndicatorSignal.NEUTRAL
+                bbNote = "Kanal ortasında dengeli fiyatlama"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "Bollinger %B",
+                valueFormatted = "%${(bollinger.percentB * 100.0).roundToInt()}",
+                signal = bbSignal,
+                note = bbNote
+            )
+        )
+
+        // 5. Volume Confirmation — weight up to +/- 10
+        val volSignal: IndicatorSignal
+        val volNote: String
+        when {
+            volumeRatio >= 1.35 && changePercent >= 0.0 -> {
+                score += 10
+                volSignal = IndicatorSignal.BULLISH
+                volNote = "Ortalamanın üzerinde hacimle yükseliş onayı"
+            }
+            volumeRatio >= 1.35 && changePercent < 0.0 -> {
+                score -= 10
+                volSignal = IndicatorSignal.BEARISH
+                volNote = "Yüksek hacimli satış baskısı"
+            }
+            else -> {
+                volSignal = IndicatorSignal.NEUTRAL
+                volNote = "Hacim 20 günlük ortalama civarında"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "Hacim Oranı",
+                valueFormatted = String.format(Locale("tr", "TR"), "%.2fx", volumeRatio),
+                signal = volSignal,
+                note = volNote
+            )
+        )
+
+        // 6. ATR Volatility + Long-Term EMA 200 bonus
+        val atrPct = (atr14 / currentPrice) * 100.0
+        val atrNote = when {
+            atrPct >= 4.5 -> "Yüksek oynaklık, kademeli emir önerilir"
+            atrPct >= 2.2 -> "Normal BIST oynaklık bandı"
+            else -> "Düşük oynaklık, sıkışma bölgesi"
+        }
+        readings.add(
+            IndicatorReading(
+                name = "ATR (14)",
+                valueFormatted = "${formatTlShort(atr14)} (%${String.format(Locale("tr", "TR"), "%.1f", atrPct)})",
+                signal = IndicatorSignal.NEUTRAL,
+                note = atrNote
+            )
+        )
+
+        // 7. MFI (14) — Money Flow Index
+        val mfiSignal: IndicatorSignal
+        val mfiNote: String
+        when {
+            mfi14 <= 25.0 -> {
+                score += 8
+                mfiSignal = IndicatorSignal.BULLISH
+                mfiNote = "Para akışı aşırı satımda, kurumsal toplama izlenebilir"
+            }
+            mfi14 >= 78.0 -> {
+                score -= 8
+                mfiSignal = IndicatorSignal.BEARISH
+                mfiNote = "Yüksek para girişi sonrası doygunluk, kâr satışı riski"
+            }
+            mfi14 >= 55.0 -> {
+                score += 4
+                mfiSignal = IndicatorSignal.BULLISH
+                mfiNote = "Hacim destekli pozitif para girişi"
+            }
+            else -> {
+                mfiSignal = IndicatorSignal.NEUTRAL
+                mfiNote = "Dengeli para akışı"
+            }
+        }
+        readings.add(
+            IndicatorReading(
+                name = "MFI (14) Para Akışı",
+                valueFormatted = String.format(Locale("tr", "TR"), "%.1f", mfi14),
+                signal = mfiSignal,
+                note = mfiNote
+            )
+        )
+
+        if (ema200 != null) {
+            if (currentPrice > ema200) score += 6 else score -= 6
+        }
+
+        // Trade plan zone adjustment
+        if (tradePlan.isCurrentlyInBuyZone && tradePlan.riskRewardTp1 >= 1.5) {
+            score += 8
+        } else if (tradePlan.isCurrentlyAtSellTarget) {
+            score -= 10
+        }
+
+        return IndicatorBreakdown(
+            score = score.coerceIn(-100, 100),
+            readings = readings
+        )
+    }
+
+    private fun scoreToAction(score: Int): SignalAction = when {
+        score >= 42 -> SignalAction.STRONG_BUY
+        score >= 16 -> SignalAction.BUY
+        score > -16 -> SignalAction.HOLD
+        score > -42 -> SignalAction.SELL
+        else -> SignalAction.STRONG_SELL
+    }
+
+    private fun computePreBreakoutSetup(
+        candles: List<Candle>,
+        closes: List<Double>,
+        currentPrice: Double,
+        changePercent: Double,
+        ema20Series: List<Double?>,
+        ema50Series: List<Double?>,
+        rsi14: Double,
+        macd: MacdResult,
+        bollinger: BollingerResult,
+        atr14: Double,
+        fiveDayMoneyFlowTl: Double,
+        turnoverTl: Double,
+        volumeRatio: Double,
+        levels: SupportResistanceLevels,
+        tradePlan: TradePlan,
+        benchmark20dReturnPct: Double?
+    ): PreBreakoutSetup {
+        val catalysts = mutableListOf<PreBreakoutCatalyst>()
+        var readiness = 22
+
+        val ema20 = ema20Series.lastOrNull() ?: currentPrice
+        val ema50 = ema50Series.lastOrNull() ?: ema20
+        val ema20Prev = ema20Series.getOrNull(ema20Series.size - 4) ?: ema20
+
+        // 1. Bollinger Band Squeeze (Volatility Compression)
+        val currentBwPct = if (bollinger.middle > 0.0) {
+            ((bollinger.upper - bollinger.lower) / bollinger.middle) * 100.0
+        } else {
+            10.0
+        }
+        val historicalBandwidths = mutableListOf<Double>()
+        if (closes.size >= 30) {
+            val lookbackStart = max(20, closes.size - 60)
+            for (endIdx in lookbackStart..closes.size) {
+                val bb = calculateBollingerBands(closes.subList(0, endIdx), 20, 2.0)
+                if (bb.middle > 0.0) {
+                    historicalBandwidths.add(((bb.upper - bb.lower) / bb.middle) * 100.0)
+                }
+            }
+        }
+        val sortedBw = historicalBandwidths.sorted()
+        val bwPercentile25 = sortedBw.getOrNull((sortedBw.size * 0.28).toInt()) ?: 11.5
+        val isSqueezeActive = currentBwPct <= max(bwPercentile25, 8.5) && currentBwPct <= 14.5
+        if (isSqueezeActive) {
+            readiness += 19
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Bollinger Sıkışması",
+                    detail = "Volatilite %${String.format(Locale("tr", "TR"), "%.1f", currentBwPct)} bandına daraldı; sert yön kırılımı potansiyeli",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 2. Breakout Trigger Proximity (Coiling right beneath 20-day resistance)
+        val recent15High = candles.takeLast(min(15, candles.size)).maxOf { it.high }
+        val rawTrigger = max(recent15High, max(levels.r1 * 0.995, currentPrice + atr14 * 0.2))
+        val breakoutTriggerPrice = roundPrice(max(rawTrigger, currentPrice * 1.005))
+        val breakoutDistancePct = ((breakoutTriggerPrice - currentPrice) / currentPrice) * 100.0
+        val isCoilingUnderResistance = breakoutDistancePct in 0.4..5.2 && currentPrice >= ema20 * 0.985
+        if (isCoilingUnderResistance) {
+            readiness += 18
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Kırılım Eşiğinde",
+                    detail = "${formatTlShort(breakoutTriggerPrice)} ₺ direncine %${String.format(Locale("tr", "TR"), "%.1f", breakoutDistancePct)} kaldı",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 3. Silent Accumulation (OBV rising while price consolidates + 5-day positive money flow)
+        val obvAccumulationDetected = detectObvAccumulation(candles, fiveDayMoneyFlowTl, turnoverTl)
+        if (obvAccumulationDetected) {
+            readiness += 18
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Sessiz Birikim (OBV ↑)",
+                    detail = "Fiyat patlama yapmadan kurumsal hacim ve 5 günlük net para girişi birikiyor",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 4. Bullish RSI Divergence (Higher RSI low vs flat/lower price low)
+        val bullishDivergence = detectBullishRsiDivergence(closes)
+        if (bullishDivergence) {
+            readiness += 16
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Pozitif RSI Uyumsuzluğu",
+                    detail = "Fiyat dipte taban yaparken RSI daha yüksek dip oluşturuyor (erken dönüş)",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 5. MACD Histogram turning upward from negative or fresh bullish crossover
+        val macdTurningUp = macd.histogram > macd.prevHistogram && macd.histogram > -atr14 * 0.35
+        if (macdTurningUp) {
+            readiness += 11
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "MACD İvme Dönüşü",
+                    detail = if (macd.histogram > 0.0) {
+                        "Pozitif bölgede güçlenen alıcı ivmesi"
+                    } else {
+                        "Satış baskısı sönümleniyor, sıfır çizgisine yönelim var"
+                    },
+                    isPositive = true
+                )
+            )
+        }
+
+        // 6. EMA 20/50 Bullish Alignment or Golden Cross Convergence
+        val emaGapPct = abs(ema20 - ema50) / max(ema50, 0.01) * 100.0
+        val ema20Rising = ema20 > ema20Prev
+        val emaConvergingBullish = (ema20 >= ema50 && currentPrice >= ema20 * 0.98 && ema20Rising) ||
+            (ema20 < ema50 && emaGapPct <= 2.2 && ema20Rising && currentPrice > ema20)
+        if (emaConvergingBullish) {
+            readiness += 10
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = if (ema20 < ema50) "Altın Kesişim Yaklaşıyor" else "Trend Desteği Güçlü",
+                    detail = "EMA 20 yukarı eğimli ve fiyat hareketli ortalamalarca destekleniyor",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 7. Relative Strength vs BIST 100 (20-day Alpha)
+        val stock20dReturn = if (closes.size >= 21) {
+            val base = closes[closes.size - 21]
+            if (base > 0.0) ((currentPrice - base) / base) * 100.0 else null
+        } else {
+            null
+        }
+        val rsAlpha = if (stock20dReturn != null && benchmark20dReturnPct != null) {
+            stock20dReturn - benchmark20dReturnPct
+        } else {
+            null
+        }
+        if (rsAlpha != null && rsAlpha >= 2.0) {
+            readiness += 9
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "BIST 100'den Güçlü",
+                    detail = "Son 20 günde endekse göre +%${String.format(Locale("tr", "TR"), "%.1f", rsAlpha)} rölatif güç (Alpha)",
+                    isPositive = true
+                )
+            )
+        } else if (rsAlpha != null && rsAlpha <= -6.0) {
+            readiness -= 8
+        }
+
+        // 8. Risk/Reward & Buy Zone Bonus
+        if (tradePlan.isCurrentlyInBuyZone && tradePlan.riskRewardTp1 >= 1.6) {
+            readiness += 9
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "İdeal Risk / Ödül Bölgesi",
+                    detail = "Fiyat destek alım bandında, ilk hedef için R/Ö oranı 1:${String.format(Locale("tr", "TR"), "%.1f", tradePlan.riskRewardTp1)}",
+                    isPositive = true
+                )
+            )
+        }
+
+        // 9. Anti-Chase Guard (Penalize already-spiked / overbought stocks so Radar stays PRE-rally!)
+        val extensionAboveEma20Pct = ((currentPrice - ema20) / max(ema20, 0.01)) * 100.0
+        val isOverextended = rsi14 >= 72.0 || changePercent >= 6.8 || extensionAboveEma20Pct >= 11.5
+        if (isOverextended) {
+            readiness -= 28
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Aşırı Uzama Uyarısı",
+                    detail = "Yükselişin önemli bölümü gerçekleşmiş; zirveden kovalamak yerine geri çekilme beklenmeli",
+                    isPositive = false
+                )
+            )
+        }
+
+        // 10. Structural Downtrend Guard
+        val isDowntrendWeak = currentPrice < ema20 && ema20 < ema50 && !bullishDivergence && fiveDayMoneyFlowTl < 0.0
+        if (isDowntrendWeak) {
+            readiness -= 22
+            catalysts.add(
+                PreBreakoutCatalyst(
+                    title = "Dağıtım / Düşüş Baskısı",
+                    detail = "Ortalamaların altında ve 5 günlük net para çıkışı sürüyor",
+                    isPositive = false
+                )
+            )
+        }
+
+        // Volume dry-up or early surge nuance
+        if (volumeRatio in 1.15..2.4 && changePercent in -0.5..3.8) {
+            readiness += 6
+        }
+
+        val finalScore = readiness.coerceIn(5, 98)
+
+        val stage = when {
+            isOverextended -> BreakoutStage.OVEREXTENDED
+            isDowntrendWeak && finalScore < 45 -> BreakoutStage.WEAK_STRUCTURE
+            (isSqueezeActive || isCoilingUnderResistance) && finalScore >= 62 -> BreakoutStage.BREAKOUT_IMMINENT
+            obvAccumulationDetected && finalScore >= 56 -> BreakoutStage.SILENT_ACCUMULATION
+            (bullishDivergence || rsi14 <= 38.0) && macdTurningUp && finalScore >= 48 -> BreakoutStage.DIP_REVERSAL
+            ema20 >= ema50 && currentPrice >= ema50 && finalScore >= 50 -> BreakoutStage.TREND_CONTINUATION
+            else -> BreakoutStage.WEAK_STRUCTURE
+        }
+
+        val executionSteps = listOf(
+            "1. Kademe (%50): ${formatTlShort(tradePlan.buyZoneLow)} – ${formatTlShort(tradePlan.buyZoneHigh)} ₺ destek bandında kademeli alım.",
+            "2. Kademe (%50): ${formatTlShort(breakoutTriggerPrice)} ₺ üzerinde hacimli günlük kapanışta kırılım onayıyla ekleme.",
+            "Kâr & Koruma: ${formatTlShort(tradePlan.target1)} ₺ ilk hedefte %50 kâr realizasyonu, kalan lot için stop maliyet veya ${formatTlShort(tradePlan.stopLoss)} ₺ disiplininde izleme."
+        )
+
+        return PreBreakoutSetup(
+            readinessScore = finalScore,
+            stage = stage,
+            breakoutTriggerPrice = breakoutTriggerPrice,
+            breakoutDistancePct = breakoutDistancePct,
+            bollingerBandwidthPct = currentBwPct,
+            isSqueezeActive = isSqueezeActive,
+            obvAccumulationDetected = obvAccumulationDetected,
+            bullishDivergenceDetected = bullishDivergence,
+            macdTurningUp = macdTurningUp,
+            emaConvergingBullish = emaConvergingBullish,
+            relativeStrengthVsBist100Pct = rsAlpha,
+            catalysts = catalysts.take(5),
+            executionSteps = executionSteps
+        )
+    }
+
+    private fun detectObvAccumulation(
+        candles: List<Candle>,
+        fiveDayMoneyFlowTl: Double,
+        turnoverTl: Double
+    ): Boolean {
+        if (candles.size < 20) return false
+        val window = candles.takeLast(20)
+        var obv = 0.0
+        val obvSeries = mutableListOf<Double>()
+        obvSeries.add(0.0)
+        for (i in 1 until window.size) {
+            val delta = when {
+                window[i].close > window[i - 1].close -> window[i].volume.toDouble()
+                window[i].close < window[i - 1].close -> -window[i].volume.toDouble()
+                else -> 0.0
+            }
+            obv += delta
+            obvSeries.add(obv)
+        }
+        val firstHalfAvgObv = obvSeries.subList(0, 10).average()
+        val secondHalfAvgObv = obvSeries.subList(10, obvSeries.size).average()
+        val priceChange20 = (window.last().close - window.first().close) / max(window.first().close, 0.01) * 100.0
+        val obvRising = secondHalfAvgObv > firstHalfAvgObv && obvSeries.last() > obvSeries[obvSeries.size - 6]
+        val moneyFlowSupportive = fiveDayMoneyFlowTl > turnoverTl * 0.12
+        // Quiet accumulation: OBV & money flow rising while price hasn't gone parabolic yet
+        return (obvRising && priceChange20 in -6.0..9.5) || (moneyFlowSupportive && priceChange20 in -4.0..7.5)
+    }
+
+    private fun detectBullishRsiDivergence(closes: List<Double>): Boolean {
+        if (closes.size < 32) return false
+        val recentCloses = closes.takeLast(18)
+        val firstSlice = recentCloses.subList(0, 9)
+        val secondSlice = recentCloses.subList(9, recentCloses.size)
+        val low1IdxLocal = firstSlice.indices.minByOrNull { firstSlice[it] } ?: return false
+        val low2IdxLocal = secondSlice.indices.minByOrNull { secondSlice[it] } ?: return false
+
+        val low1Price = firstSlice[low1IdxLocal]
+        val low2Price = secondSlice[low2IdxLocal]
+
+        val globalIdx1 = closes.size - 18 + low1IdxLocal
+        val globalIdx2 = closes.size - 18 + 9 + low2IdxLocal
+        if (globalIdx1 < 15 || globalIdx2 <= globalIdx1) return false
+
+        val rsi1 = calculateRsi14(closes.subList(0, globalIdx1 + 1))
+        val rsi2 = calculateRsi14(closes.subList(0, globalIdx2 + 1))
+
+        // Price made equal/lower low (within 1.5%) while RSI printed a clearly higher low in weak zone
+        return low2Price <= low1Price * 1.015 && rsi2 >= rsi1 + 3.5 && rsi1 <= 46.0
+    }
+
+    private fun buildTurkishSummary(
+        symbol: String,
+        currentPrice: Double,
+        action: SignalAction,
+        rsi14: Double,
+        ema20: Double,
+        ema50: Double,
+        macdHistogram: Double,
+        tradePlan: TradePlan,
+        preBreakout: PreBreakoutSetup
+    ): String {
+        val stageNote = "${preBreakout.stage.label} (Hazırlık Skoru: ${preBreakout.readinessScore}/100)."
+        val trendPart = when {
+            currentPrice > ema20 && ema20 > ema50 -> "$symbol yükseliş trendinde işlem görüyor"
+            currentPrice < ema20 && ema20 < ema50 -> "$symbol kısa-orta vadeli ortalamaların altında baskı altında"
+            else -> "$symbol konsolidasyon bölgesinde güç topluyor"
+        }
+        val zonePart = when {
+            tradePlan.isCurrentlyInBuyZone ->
+                "Fiyat şu an ${formatTlShort(tradePlan.buyZoneLow)} – ${formatTlShort(tradePlan.buyZoneHigh)} ₺ alım bölgesinin içinde."
+            tradePlan.isCurrentlyAtSellTarget ->
+                "Fiyat ${formatTlShort(tradePlan.target1)} ₺ ilk satım hedefine ulaştı; kademeli kâr realizasyonu değerlendirilebilir."
+            currentPrice > tradePlan.buyZoneHigh ->
+                "Yeni giriş için ${formatTlShort(tradePlan.buyZoneLow)} – ${formatTlShort(tradePlan.buyZoneHigh)} ₺ desteğine çekilme veya ${formatTlShort(preBreakout.breakoutTriggerPrice)} ₺ üzeri hacimli kırılım takip edilebilir."
+            else ->
+                "Fiyat destek bandının altında; ${formatTlShort(tradePlan.stopLoss)} ₺ zarar kes disiplini korunmalı."
+        }
+        val momentumPart = when {
+            preBreakout.isSqueezeActive -> "Bollinger sıkışması yakında sert hareket sinyali veriyor."
+            rsi14 <= 35.0 -> "RSI (${String.format(Locale("tr", "TR"), "%.0f", rsi14)}) aşırı satıma yakın."
+            rsi14 >= 70.0 -> "RSI (${String.format(Locale("tr", "TR"), "%.0f", rsi14)}) aşırı alım bölgesinde."
+            macdHistogram > 0.0 -> "MACD pozitif ivmeyi destekliyor."
+            else -> "MACD momentumu dönüş arıyor."
+        }
+        return "$stageNote $trendPart. $momentumPart $zonePart"
+    }
+
+    private fun formatTlShort(value: Double): String {
+        return String.format(Locale("tr", "TR"), "%.2f", value)
+    }
+
+    fun roundPrice(value: Double): Double {
+        return (value * 100.0).roundToInt() / 100.0
+    }
+}

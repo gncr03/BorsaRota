@@ -1,0 +1,259 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CandlestickChart
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.Radar
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.BistUiState
+import com.example.ui.BistViewModel
+import com.example.ui.MainTab
+import com.example.ui.screens.MoneyFlowScreen
+import com.example.ui.screens.PreBreakoutRadarScreen
+import com.example.ui.screens.ScannerScreen
+import com.example.ui.screens.StockDetailScreen
+import com.example.ui.screens.StrategyScreen
+import com.example.ui.screens.WatchlistScreen
+import com.example.ui.theme.BistAnalizTheme
+import com.example.ui.theme.LocalMarketColors
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val viewModel: BistViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            BistAnalizTheme(darkTheme = uiState.settings.darkTheme) {
+                BistAnalizApp(
+                    uiState = uiState,
+                    viewModel = viewModel
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BistAnalizApp(
+    uiState: BistUiState,
+    viewModel: BistViewModel
+) {
+    val marketColors = LocalMarketColors.current
+    val isDetailOpen = uiState.selectedSymbol != null
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isWideScreen = maxWidth >= 600.dp
+
+        if (isWideScreen) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = !isDetailOpen && uiState.selectedTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    if (isDetailOpen) viewModel.closeStockDetail()
+                                    viewModel.selectTab(tab)
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = tabIcon(tab, selected),
+                                        contentDescription = tab.title
+                                    )
+                                },
+                                label = { Text(tab.title) },
+                                modifier = Modifier.testTag("nav_rail_${tab.name}")
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        MainContentHost(
+                            uiState = uiState,
+                            viewModel = viewModel,
+                            modifier = Modifier.widthIn(max = 760.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    if (!isDetailOpen) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp
+                        ) {
+                            MainTab.entries.forEach { tab ->
+                                val selected = uiState.selectedTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(tab) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = tabIcon(tab, selected),
+                                            contentDescription = tab.title
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tab.title,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("nav_bar_${tab.name}"),
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = marketColors.bullish,
+                                        selectedTextColor = marketColors.bullish,
+                                        indicatorColor = marketColors.bullishContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                MainContentHost(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MainContentHost(
+    uiState: BistUiState,
+    viewModel: BistViewModel,
+    modifier: Modifier = Modifier
+) {
+    val activeSymbol = uiState.selectedSymbol
+    if (activeSymbol != null) {
+        StockDetailScreen(
+            symbol = activeSymbol,
+            analysis = uiState.detailAnalysis,
+            selectedTimeframe = uiState.detailTimeframe,
+            isLoading = uiState.isDetailLoading,
+            error = uiState.detailError,
+            isFavorite = activeSymbol in uiState.settings.favoriteSymbols,
+            onBack = { viewModel.closeStockDetail() },
+            onSelectTimeframe = { viewModel.changeDetailTimeframe(it) },
+            onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
+            onRetry = { viewModel.retryDetail() },
+            modifier = modifier
+        )
+    } else {
+        when (uiState.selectedTab) {
+            MainTab.RADAR -> PreBreakoutRadarScreen(
+                uiState = uiState,
+                onSelectFilter = viewModel::selectRadarFilter,
+                onOpenStock = viewModel::openStockDetail,
+                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                modifier = modifier
+            )
+
+            MainTab.SCANNER -> ScannerScreen(
+                uiState = uiState,
+                onSearchChange = viewModel::updateSearchQuery,
+                onSignalFilterChange = viewModel::selectSignalFilter,
+                onSectorChange = viewModel::selectSector,
+                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                onOpenStock = viewModel::openStockDetail,
+                onToggleFavorite = viewModel::toggleFavorite,
+                modifier = modifier
+            )
+
+            MainTab.FLOW -> MoneyFlowScreen(
+                uiState = uiState,
+                onSelectCategory = viewModel::selectFlowCategory,
+                onOpenStock = viewModel::openStockDetail,
+                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                modifier = modifier
+            )
+
+            MainTab.WATCHLIST -> WatchlistScreen(
+                uiState = uiState,
+                onOpenStock = viewModel::openStockDetail,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                modifier = modifier
+            )
+
+            MainTab.STRATEGY -> StrategyScreen(
+                settings = uiState.settings,
+                onSelectRiskProfile = viewModel::setRiskProfile,
+                onToggleDarkTheme = viewModel::setDarkTheme,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+private fun tabIcon(tab: MainTab, selected: Boolean) = when (tab) {
+    MainTab.RADAR -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
+    MainTab.SCANNER -> if (selected) Icons.Filled.CandlestickChart else Icons.Outlined.CandlestickChart
+    MainTab.FLOW -> if (selected) Icons.Filled.SwapVert else Icons.Outlined.SwapVert
+    MainTab.WATCHLIST -> if (selected) Icons.Filled.Star else Icons.Outlined.StarBorder
+    MainTab.STRATEGY -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
+}

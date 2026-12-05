@@ -1,0 +1,201 @@
+package com.example.model
+
+enum class BistSector(val label: String) {
+    ALL("Tümü"),
+    BANKA("Bankacılık"),
+    HOLDING("Holding"),
+    SANAYI("Sanayi"),
+    ULASIM("Ulaşım"),
+    ENERJI("Enerji"),
+    TEKNOLOJI("Teknoloji"),
+    PERAKENDE("Perakende"),
+    DIGER("Diğer")
+}
+
+data class BistStockInfo(
+    val symbol: String,
+    val name: String,
+    val sector: BistSector
+)
+
+data class Candle(
+    val timestampSec: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Long
+)
+
+enum class AnalysisTimeframe(
+    val shortLabel: String,
+    val displayTitle: String,
+    val yahooRange: String,
+    val yahooInterval: String
+) {
+    SHORT_TERM("15dk", "Kısa Vade (15dk)", "5d", "15m"),
+    SWING("Günlük", "Swing (6 Ay)", "6mo", "1d"),
+    MEDIUM("1 Yıl", "Trend (1 Yıl)", "1y", "1d"),
+    LONG_TERM("Haftalık", "Uzun Vade (2 Yıl)", "2y", "1wk")
+}
+
+enum class RiskProfile(
+    val label: String,
+    val description: String,
+    val stopAtrMultiplier: Double,
+    val minRiskRewardTp1: Double,
+    val target2Multiplier: Double,
+    val buyZoneWidthAtr: Double
+) {
+    CONSERVATIVE(
+        label = "Muhafazakar",
+        description = "Daha derin desteklerden kademeli alım, geniş zarar kes payı ve gerçekçi ilk kâr al hedefleri.",
+        stopAtrMultiplier = 1.45,
+        minRiskRewardTp1 = 1.4,
+        target2Multiplier = 2.4,
+        buyZoneWidthAtr = 0.70
+    ),
+    BALANCED(
+        label = "Dengeli",
+        description = "Destek-direnç dengesiyle optimize edilmiş alım bölgesi, standart ATR zarar kes ve çift kâr hedefi.",
+        stopAtrMultiplier = 1.15,
+        minRiskRewardTp1 = 1.6,
+        target2Multiplier = 2.8,
+        buyZoneWidthAtr = 0.55
+    ),
+    AGGRESSIVE(
+        label = "Agresif",
+        description = "Güncel fiyata daha yakın giriş bölgesi, sıkı zarar kes ve yüksek risk/ödül hedefli satım planı.",
+        stopAtrMultiplier = 0.85,
+        minRiskRewardTp1 = 1.9,
+        target2Multiplier = 3.3,
+        buyZoneWidthAtr = 0.40
+    )
+}
+
+enum class SignalAction(val label: String) {
+    STRONG_BUY("GÜÇLÜ AL"),
+    BUY("AL"),
+    HOLD("BEKLE"),
+    SELL("SAT"),
+    STRONG_SELL("GÜÇLÜ SAT")
+}
+
+enum class IndicatorSignal(val label: String) {
+    BULLISH("Al"),
+    NEUTRAL("Nötr"),
+    BEARISH("Sat")
+}
+
+data class IndicatorReading(
+    val name: String,
+    val valueFormatted: String,
+    val signal: IndicatorSignal,
+    val note: String
+)
+
+data class TradePlan(
+    val buyZoneLow: Double,
+    val buyZoneHigh: Double,
+    val idealEntry: Double,
+    val target1: Double,
+    val target2: Double,
+    val stopLoss: Double,
+    val riskRewardTp1: Double,
+    val riskRewardTp2: Double,
+    val upsideTp1Pct: Double,
+    val upsideTp2Pct: Double,
+    val riskPct: Double,
+    val distanceToBuyZonePct: Double,
+    val entryStatusLabel: String,
+    val isCurrentlyInBuyZone: Boolean,
+    val isCurrentlyAtSellTarget: Boolean
+)
+
+data class SupportResistanceLevels(
+    val s2: Double,
+    val s1: Double,
+    val pivot: Double,
+    val r1: Double,
+    val r2: Double,
+    val swingLow20: Double,
+    val swingHigh20: Double
+)
+
+enum class BreakoutStage(val label: String, val shortHint: String) {
+    BREAKOUT_IMMINENT("Kırılım Eşiğinde", "Direnç altında sıkışma, kırılım onayı yakın"),
+    SILENT_ACCUMULATION("Sessiz Birikim", "Fiyat yatayken hacim ve para girişi artıyor"),
+    DIP_REVERSAL("Dip Dönüşü", "Destek bölgesinden momentum dönüş sinyali"),
+    TREND_CONTINUATION("Trend Devamı", "Yükseliş trendinde sağlıklı geri çekilme"),
+    OVEREXTENDED("Aşırı Uzamış", "Yükseliş gerçekleşmiş, kovalama riski yüksek"),
+    WEAK_STRUCTURE("Zayıf Yapı", "Düşüş baskısı veya dağıtım görünümü")
+}
+
+data class PreBreakoutCatalyst(
+    val title: String,
+    val detail: String,
+    val isPositive: Boolean
+)
+
+data class PreBreakoutSetup(
+    val readinessScore: Int,
+    val stage: BreakoutStage,
+    val breakoutTriggerPrice: Double,
+    val breakoutDistancePct: Double,
+    val bollingerBandwidthPct: Double,
+    val isSqueezeActive: Boolean,
+    val obvAccumulationDetected: Boolean,
+    val bullishDivergenceDetected: Boolean,
+    val macdTurningUp: Boolean,
+    val emaConvergingBullish: Boolean,
+    val relativeStrengthVsBist100Pct: Double?,
+    val catalysts: List<PreBreakoutCatalyst>,
+    val executionSteps: List<String>
+)
+
+data class StockAnalysis(
+    val symbol: String,
+    val displayName: String,
+    val sector: BistSector,
+    val timeframe: AnalysisTimeframe,
+    val riskProfile: RiskProfile,
+    val currentPrice: Double,
+    val previousClose: Double,
+    val changeAmount: Double,
+    val changePercent: Double,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val volume: Long,
+    val avgVolume20: Double,
+    val turnoverTl: Double,
+    val netMoneyFlowTl: Double,
+    val fiveDayMoneyFlowTl: Double,
+    val mfi14: Double,
+    val candles: List<Candle>,
+    val ema20Series: List<Double?>,
+    val ema50Series: List<Double?>,
+    val rsi14: Double,
+    val macdLine: Double,
+    val macdSignal: Double,
+    val macdHistogram: Double,
+    val bollingerUpper: Double,
+    val bollingerMiddle: Double,
+    val bollingerLower: Double,
+    val atr14: Double,
+    val score: Int,
+    val action: SignalAction,
+    val tradePlan: TradePlan,
+    val levels: SupportResistanceLevels,
+    val indicators: List<IndicatorReading>,
+    val preBreakout: PreBreakoutSetup,
+    val summaryText: String,
+    val lastUpdatedMillis: Long
+)
+
+data class MarketIndexQuote(
+    val symbol: String,
+    val name: String,
+    val price: Double,
+    val changeAmount: Double,
+    val changePercent: Double
+)

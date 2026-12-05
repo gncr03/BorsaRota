@@ -1,0 +1,464 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.model.MarketIndexQuote
+import com.example.model.RiskProfile
+import com.example.model.SignalAction
+import com.example.model.StockAnalysis
+import com.example.ui.BistFormatters
+import com.example.ui.theme.LocalMarketColors
+import com.example.ui.theme.NumericBodyStyle
+import com.example.ui.theme.NumericLabelStyle
+import com.example.ui.theme.NumericTitleStyle
+
+@Composable
+fun signalAccentColor(action: SignalAction): Color {
+    val marketColors = LocalMarketColors.current
+    return when (action) {
+        SignalAction.STRONG_BUY, SignalAction.BUY -> marketColors.bullish
+        SignalAction.HOLD -> marketColors.neutral
+        SignalAction.SELL, SignalAction.STRONG_SELL -> marketColors.bearish
+    }
+}
+
+@Composable
+fun signalContainerColor(action: SignalAction): Color {
+    val marketColors = LocalMarketColors.current
+    return when (action) {
+        SignalAction.STRONG_BUY, SignalAction.BUY -> marketColors.bullishContainer
+        SignalAction.HOLD -> marketColors.neutralContainer
+        SignalAction.SELL, SignalAction.STRONG_SELL -> marketColors.bearishContainer
+    }
+}
+
+@Composable
+fun SignalBadge(
+    action: SignalAction,
+    modifier: Modifier = Modifier
+) {
+    val accent = signalAccentColor(action)
+    val container = signalContainerColor(action)
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(container)
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = action.label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = accent
+        )
+    }
+}
+
+@Composable
+fun Bist100HeaderCard(
+    bist100: MarketIndexQuote?,
+    buyCount: Int,
+    totalScanned: Int,
+    riskProfile: RiskProfile,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val gradient = Brush.linearGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.surfaceContainer,
+            MaterialTheme.colorScheme.surface
+        )
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(gradient)
+            .border(1.dp, marketColors.cardBorder, RoundedCornerShape(20.dp))
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(marketColors.bullish)
+                    )
+                    Text(
+                        text = stringResource(R.string.label_bist100),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = riskProfile.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                if (bist100 != null) {
+                    val isUp = bist100.changePercent >= 0.0
+                    val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = BistFormatters.formatIndex(bist100.price),
+                            style = NumericTitleStyle.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isUp) marketColors.bullishContainer else marketColors.bearishContainer
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isUp) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
+                                contentDescription = null,
+                                tint = changeColor,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = BistFormatters.formatPercent(bist100.changePercent),
+                                style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold),
+                                color = changeColor
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Canlı veri yükleniyor...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("refresh_market_button")
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = marketColors.bullish
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = stringResource(R.string.action_refresh),
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        if (totalScanned > 0) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$totalScanned BIST hissesi analiz edildi",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "$buyCount Alım Fırsatı",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = marketColors.bullish
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun StockScanCard(
+    analysis: StockAnalysis,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val isUp = analysis.changePercent >= 0.0
+    val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
+    val plan = analysis.tradePlan
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(
+                width = 1.dp,
+                color = if (plan.isCurrentlyInBuyZone) {
+                    marketColors.bullish.copy(alpha = 0.45f)
+                } else {
+                    marketColors.cardBorder
+                },
+                shape = RoundedCornerShape(18.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag("stock_card_${analysis.symbol}")
+            .padding(14.dp)
+    ) {
+        // Top Row: Symbol, Name, Price, Star
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = analysis.symbol,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    SignalBadge(action = analysis.action)
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = analysis.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = BistFormatters.formatTl(analysis.currentPrice),
+                    style = NumericTitleStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = BistFormatters.formatPercent(analysis.changePercent),
+                    style = NumericLabelStyle.copy(fontWeight = FontWeight.SemiBold),
+                    color = changeColor
+                )
+            }
+
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("favorite_toggle_${analysis.symbol}")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    contentDescription = if (isFavorite) {
+                        stringResource(R.string.action_favorite_remove)
+                    } else {
+                        stringResource(R.string.action_favorite_add)
+                    },
+                    tint = if (isFavorite) marketColors.neutral else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Actionable Buy / Target / Stop Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            LevelColumn(
+                title = "Alım Bölgesi",
+                value = "${BistFormatters.formatPricePlain(plan.buyZoneLow)}–${BistFormatters.formatPricePlain(plan.buyZoneHigh)}",
+                accent = marketColors.bullish,
+                modifier = Modifier.weight(1.25f)
+            )
+            LevelColumn(
+                title = "Satım Hedefi",
+                value = "${BistFormatters.formatPricePlain(plan.target1)} ₺",
+                accent = marketColors.neutral,
+                modifier = Modifier.weight(1f),
+                alignment = Alignment.CenterHorizontally
+            )
+            LevelColumn(
+                title = "Zarar Kes",
+                value = "${BistFormatters.formatPricePlain(plan.stopLoss)} ₺",
+                accent = marketColors.bearish,
+                modifier = Modifier.weight(0.95f),
+                alignment = Alignment.End
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Bottom Status & Risk/Reward metadata
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = plan.entryStatusLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = when {
+                    plan.isCurrentlyInBuyZone -> marketColors.bullish
+                    plan.isCurrentlyAtSellTarget -> marketColors.neutral
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Text(
+                text = "RSI ${analysis.rsi14.toInt()}  •  R/Ö ${BistFormatters.formatRiskReward(plan.riskRewardTp1)}",
+                style = NumericLabelStyle.copy(fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun LevelColumn(
+    title: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    alignment: Alignment.Horizontal = Alignment.Start
+) {
+    Column(modifier = modifier, horizontalAlignment = alignment) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = NumericBodyStyle.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Bold),
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun MarketErrorCard(
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(marketColors.bearishContainer)
+            .border(1.dp, marketColors.bearish.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+            .padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.WarningAmber,
+            contentDescription = null,
+            tint = marketColors.bearish,
+            modifier = Modifier.size(34.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = stringResource(R.string.error_network_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = onRetry,
+            modifier = Modifier.testTag("retry_fetch_button")
+        ) {
+            Text(stringResource(R.string.action_retry))
+        }
+    }
+}

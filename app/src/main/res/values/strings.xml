@@ -1,0 +1,57 @@
+<resources>
+    <string name="app_name">BIST Analiz</string>
+    <string name="nav_radar">Radar</string>
+    <string name="nav_scanner">Tarayıcı</string>
+    <string name="nav_flow">Akış</string>
+    <string name="nav_watchlist">Takip</string>
+    <string name="nav_strategy">Strateji</string>
+
+    <string name="radar_title">Yükseliş Öncesi Radar</string>
+    <string name="radar_subtitle">Sıkışma, sessiz birikim ve kırılım eşiğindeki BIST hisseleri</string>
+
+    <string name="flow_tab_inflow">Para Girişi</string>
+    <string name="flow_tab_outflow">Para Çıkışı</string>
+    <string name="flow_tab_most_traded">En Çok İşlem</string>
+    <string name="flow_header_title">Para Akışı &amp; İşlem Hacmi</string>
+    <string name="flow_header_subtitle">BIST hisselerinde günlük net para girişi, çıkışı ve en yüksek TL işlem hacmi sıralaması</string>
+
+    <string name="search_placeholder">Hisse kodu ara (örn. THYAO, CCOLA)</string>
+    <string name="search_analyze_custom">%1$s hissesini canlı analiz et</string>
+    <string name="action_refresh">Verileri yenile</string>
+    <string name="action_retry">Tekrar Dene</string>
+    <string name="action_back">Geri dön</string>
+    <string name="action_favorite_add">Takip listesine ekle</string>
+    <string name="action_favorite_remove">Takip listesinden çıkar</string>
+
+    <string name="label_bist100">BIST 100</string>
+    <string name="label_buy_zone">Alım Bölgesi</string>
+    <string name="label_target_1">1. Satım Hedefi</string>
+    <string name="label_target_2">2. Satım Hedefi</string>
+    <string name="label_stop_loss">Zarar Kes</string>
+    <string name="label_risk_reward">Risk / Ödül</string>
+    <string name="label_support_resistance">Destek &amp; Direnç Seviyeleri</string>
+    <string name="label_technical_indicators">Teknik Göstergeler</string>
+    <string name="label_position_calculator">Pozisyon &amp; Kâr Hesaplayıcı</string>
+    <string name="label_budget_tl">Yatırım Tutarı (₺)</string>
+    <string name="label_estimated_lots">Tahmini Lot</string>
+    <string name="label_profit_tp1">1. Hedef Kâr</string>
+    <string name="label_profit_tp2">2. Hedef Kâr</string>
+    <string name="label_max_risk">Stop Riski</string>
+    <string name="label_chart_candle">Mum</string>
+    <string name="label_chart_line">Çizgi</string>
+    <string name="label_ema_overlay">EMA 20/50</string>
+
+    <string name="signal_strong_buy">GÜÇLÜ AL</string>
+    <string name="signal_buy">AL</string>
+    <string name="signal_hold">BEKLE</string>
+    <string name="signal_sell">SAT</string>
+    <string name="signal_strong_sell">GÜÇLÜ SAT</string>
+
+    <string name="disclaimer_title">Yasal Bilgilendirme</string>
+    <string name="disclaimer_body">Bu uygulamada yer alan alım bölgesi, satım hedefi ve zarar kes seviyeleri geçmiş piyasa verilerine dayalı otomatik teknik analiz hesaplamalarıdır. Yatırım danışmanlığı kapsamında değildir; yatırım kararlarınızı kendi risk profilinize göre vermeniz önerilir.</string>
+
+    <string name="empty_watchlist_title">Takip listeniz boş</string>
+    <string name="empty_watchlist_body">Tarayıcı sekmesinden ilgilendiğiniz BIST hisselerini yıldıza dokunarak takip listenize ekleyebilirsiniz.</string>
+    <string name="error_network_title">Canlı piyasa verisi alınamadı</string>
+    <string name="error_network_body">İnternet bağlantınızı kontrol edip tekrar deneyin.</string>
+</resources>

@@ -1,0 +1,231 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.UserSettings
+import com.example.model.RiskProfile
+import com.example.ui.theme.LocalMarketColors
+import com.example.ui.theme.NumericLabelStyle
+
+@Composable
+fun StrategyScreen(
+    settings: UserSettings,
+    onSelectRiskProfile: (RiskProfile) -> Unit,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "strategy_header") {
+            Column {
+                Text(
+                    text = "Alım-Satım Stratejisi",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Risk profilinize göre tüm hisselerin alım bölgesi, zarar kes mesafesi ve satım hedefleri otomatik güncellenir.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item(key = "risk_profile_selector") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                RiskProfile.entries.forEach { profile ->
+                    val selected = settings.riskProfile == profile
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(
+                                if (selected) marketColors.bullishContainer else MaterialTheme.colorScheme.surface
+                            )
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) marketColors.bullish else marketColors.cardBorder,
+                                shape = RoundedCornerShape(18.dp)
+                            )
+                            .clickable { onSelectRiskProfile(profile) }
+                            .testTag("risk_profile_${profile.name}")
+                            .padding(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = profile.label,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) marketColors.bullish else MaterialTheme.colorScheme.onSurface
+                            )
+                            Icon(
+                                imageVector = if (selected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                                contentDescription = null,
+                                tint = if (selected) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = profile.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Stop: ${profile.stopAtrMultiplier}x ATR",
+                                style = NumericLabelStyle,
+                                color = marketColors.bearish
+                            )
+                            Text(
+                                text = "Min R/Ö: 1:${profile.minRiskRewardTp1}",
+                                style = NumericLabelStyle,
+                                color = marketColors.bullish
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "appearance_card") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (settings.darkTheme) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                        contentDescription = null,
+                        tint = marketColors.neutral,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Koyu Terminal Teması",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (settings.darkTheme) "Gece işlem görünümü aktif" else "Açık tema aktif",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Switch(
+                    checked = settings.darkTheme,
+                    onCheckedChange = onToggleDarkTheme,
+                    modifier = Modifier.testTag("theme_dark_switch")
+                )
+            }
+        }
+
+        item(key = "methodology_guide") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "Seviyeler Nasıl Hesaplanır?",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                GuideRow(
+                    title = "Alım Bölgesi (Destek Bandı)",
+                    body = "Son 20 günlük dip seviyeler, S1 pivot desteği, EMA 20/50 ortalamaları ve alt Bollinger bandının kesişiminden üretilir."
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = marketColors.chartGrid)
+                GuideRow(
+                    title = "1. ve 2. Satım Hedefleri",
+                    body = "R1/R2 dirençleri, son 20-60 günlük tepe noktaları ve üst Bollinger bandı üzerinden minimum Risk/Ödül oranını koruyacak şekilde hesaplanır."
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = marketColors.chartGrid)
+                GuideRow(
+                    title = "Zarar Kes (ATR Stop-Loss)",
+                    body = "Hissenin son 14 dönemlik gerçek oynaklığı (ATR) ölçülerek alım bölgesinin altına yerleştirilir; böylece piyasa gürültüsünde erken stop riski azaltılır."
+                )
+            }
+        }
+
+        item(key = "strategy_disclaimer") {
+            LegalDisclaimerBanner()
+        }
+
+        item(key = "strategy_bottom_spacer") {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun GuideRow(title: String, body: String) {
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
