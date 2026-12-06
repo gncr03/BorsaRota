@@ -153,6 +153,32 @@ data class PreBreakoutSetup(
     val executionSteps: List<String>
 )
 
+enum class DailyVerdict(val label: String) {
+    TOP_PICK("GÜNÜN SEÇİMİ"),
+    STRONG_DAILY("GÜNLÜK ALIM ADAYI"),
+    WATCH("İZLEME"),
+    AVOID("TEMKİNLİ / RİSKLİ")
+}
+
+data class DailyTradeSetup(
+    val dailyScore: Int,
+    val verdict: DailyVerdict,
+    val entryLow: Double,
+    val entryHigh: Double,
+    val idealEntry: Double,
+    val target1: Double,
+    val target2: Double,
+    val stopLoss: Double,
+    val target1Pct: Double,
+    val target2Pct: Double,
+    val stopRiskPct: Double,
+    val riskReward1: Double,
+    val riskReward2: Double,
+    val intradayAlphaVsBist100Pct: Double?,
+    val reasons: List<String>,
+    val dailyNote: String
+)
+
 data class StockAnalysis(
     val symbol: String,
     val displayName: String,
@@ -188,6 +214,7 @@ data class StockAnalysis(
     val levels: SupportResistanceLevels,
     val indicators: List<IndicatorReading>,
     val preBreakout: PreBreakoutSetup,
+    val dailySetup: DailyTradeSetup,
     val summaryText: String,
     val lastUpdatedMillis: Long
 )

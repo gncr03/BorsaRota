@@ -36,6 +36,9 @@ class BistRepository(
     @Volatile
     private var cachedBist100Return20dPct: Double? = null
 
+    @Volatile
+    private var cachedBist100DailyChangePct: Double? = null
+
     suspend fun fetchBist100Index(forceRefresh: Boolean = false): Result<MarketIndexQuote> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -54,6 +57,7 @@ class BistRepository(
                 }
                 val diff = price - prevClose
                 val pct = if (prevClose > 0.0) (diff / prevClose) * 100.0 else 0.0
+                cachedBist100DailyChangePct = pct
                 MarketIndexQuote(
                     symbol = "XU100",
                     name = "BIST 100",
@@ -101,6 +105,7 @@ class BistRepository(
                 } else {
                     null
                 },
+                benchmarkDailyChangePct = cachedBist100DailyChangePct,
                 nowMillis = cached.fetchedAtMillis
             )
         }

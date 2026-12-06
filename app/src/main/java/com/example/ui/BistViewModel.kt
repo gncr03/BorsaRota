@@ -10,6 +10,7 @@ import com.example.data.UserSettings
 import com.example.model.AnalysisTimeframe
 import com.example.model.BistSector
 import com.example.model.BreakoutStage
+import com.example.model.DailyVerdict
 import com.example.model.MarketIndexQuote
 import com.example.model.RiskProfile
 import com.example.model.SignalAction
@@ -32,11 +33,12 @@ enum class MainTab(val title: String) {
 }
 
 enum class RadarFilter(val label: String) {
-    TOP_CANDIDATES("En Güçlü Adaylar"),
+    DAILY_PICKS("Günlük Kazanç"),
+    TOP_CANDIDATES("Yükseliş Öncesi"),
     IMMINENT("Kırılım Eşiğinde"),
     ACCUMULATION("Sessiz Birikim"),
     DIP_REVERSAL("Dip Dönüşü"),
-    SQUEEZE("Sıkışma (Squeeze)")
+    SQUEEZE("Sıkışma")
 }
 
 enum class FlowCategory(val label: String) {
@@ -54,7 +56,7 @@ enum class SignalFilter(val label: String) {
 
 data class BistUiState(
     val selectedTab: MainTab = MainTab.RADAR,
-    val selectedRadarFilter: RadarFilter = RadarFilter.TOP_CANDIDATES,
+    val selectedRadarFilter: RadarFilter = RadarFilter.DAILY_PICKS,
     val selectedFlowCategory: FlowCategory = FlowCategory.INFLOW,
     val settings: UserSettings = UserSettings(),
     val bist100: MarketIndexQuote? = null,
@@ -134,10 +136,30 @@ data class BistUiState(
     val totalOutflowTl: Double
         get() = analyses.values.filter { it.netMoneyFlowTl < 0.0 }.sumOf { kotlin.math.abs(it.netMoneyFlowTl) }
 
+    val topDailyPicks: List<StockAnalysis>
+        get() {
+            val all = analyses.values.toList()
+            val clean = all.filter { it.dailySetup.verdict != DailyVerdict.AVOID }
+            val pool = if (clean.isNotEmpty()) clean else all
+            return pool.sortedWith(
+                compareByDescending<StockAnalysis> { it.dailySetup.dailyScore }
+                    .thenByDescending { it.netMoneyFlowTl }
+                    .thenByDescending { it.turnoverTl }
+            ).take(3)
+        }
+
     val radarCandidates: List<StockAnalysis>
         get() {
             val all = analyses.values.toList()
+            if (selectedRadarFilter == RadarFilter.DAILY_PICKS) {
+                return all.sortedWith(
+                    compareByDescending<StockAnalysis> { it.dailySetup.verdict != DailyVerdict.AVOID }
+                        .thenByDescending { it.dailySetup.dailyScore }
+                        .thenByDescending { it.netMoneyFlowTl }
+                )
+            }
             val filtered = when (selectedRadarFilter) {
+                RadarFilter.DAILY_PICKS -> all
                 RadarFilter.TOP_CANDIDATES -> {
                     val nonOverextended = all.filter { it.preBreakout.stage != BreakoutStage.OVEREXTENDED }
                     if (nonOverextended.isNotEmpty()) nonOverextended else all

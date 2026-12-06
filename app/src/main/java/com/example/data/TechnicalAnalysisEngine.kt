@@ -4,6 +4,8 @@ import com.example.model.AnalysisTimeframe
 import com.example.model.BistStockInfo
 import com.example.model.BreakoutStage
 import com.example.model.Candle
+import com.example.model.DailyTradeSetup
+import com.example.model.DailyVerdict
 import com.example.model.IndicatorReading
 import com.example.model.IndicatorSignal
 import com.example.model.PreBreakoutCatalyst
@@ -33,6 +35,7 @@ object TechnicalAnalysisEngine {
         timeframe: AnalysisTimeframe,
         riskProfile: RiskProfile,
         benchmark20dReturnPct: Double? = null,
+        benchmarkDailyChangePct: Double? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): StockAnalysis {
         require(candles.size >= 15) { "Teknik analiz için en az 15 mum verisi gereklidir." }
@@ -128,6 +131,28 @@ object TechnicalAnalysisEngine {
             benchmark20dReturnPct = benchmark20dReturnPct
         )
 
+        val dailySetup = computeDailyTradeSetup(
+            symbol = stock.symbol,
+            closes = closes,
+            currentPrice = currentPrice,
+            dayHigh = effectiveDayHigh,
+            dayLow = effectiveDayLow,
+            changePercent = changePercent,
+            ema20 = ema20,
+            ema50 = ema50,
+            rsi14 = rsi14,
+            mfi14 = mfi14,
+            macd = macd,
+            atr14 = atr14,
+            turnoverTl = turnoverTl,
+            netMoneyFlowTl = netMoneyFlowTl,
+            fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
+            volumeRatio = volumeRatio,
+            preBreakout = preBreakout,
+            riskProfile = riskProfile,
+            benchmarkDailyChangePct = benchmarkDailyChangePct
+        )
+
         val action = scoreToAction(indicatorBreakdown.score)
         val summaryText = buildTurkishSummary(
             symbol = stock.symbol,
@@ -176,6 +201,7 @@ object TechnicalAnalysisEngine {
             levels = levels,
             indicators = indicatorBreakdown.readings,
             preBreakout = preBreakout,
+            dailySetup = dailySetup,
             summaryText = summaryText,
             lastUpdatedMillis = nowMillis
         )
@@ -1036,6 +1062,178 @@ object TechnicalAnalysisEngine {
 
         // Price made equal/lower low (within 1.5%) while RSI printed a clearly higher low in weak zone
         return low2Price <= low1Price * 1.015 && rsi2 >= rsi1 + 3.5 && rsi1 <= 46.0
+    }
+
+    private fun computeDailyTradeSetup(
+        symbol: String,
+        closes: List<Double>,
+        currentPrice: Double,
+        dayHigh: Double,
+        dayLow: Double,
+        changePercent: Double,
+        ema20: Double,
+        ema50: Double,
+        rsi14: Double,
+        mfi14: Double,
+        macd: MacdResult,
+        atr14: Double,
+        turnoverTl: Double,
+        netMoneyFlowTl: Double,
+        fiveDayMoneyFlowTl: Double,
+        volumeRatio: Double,
+        preBreakout: PreBreakoutSetup,
+        riskProfile: RiskProfile,
+        benchmarkDailyChangePct: Double?
+    ): DailyTradeSetup {
+        val ema9 = calculateEmaSeries(closes, 9).lastOrNull() ?: currentPrice
+        val reasons = mutableListOf<String>()
+        var dailyScore = 25
+
+        // Tight intraday / 1-2 day entry, stop, and targets driven by real daily ATR
+        val dailyMoveUnit = atr14.coerceIn(currentPrice * 0.014, currentPrice * 0.055)
+        val stopFactor = when (riskProfile) {
+            RiskProfile.CONSERVATIVE -> 0.72
+            RiskProfile.BALANCED -> 0.58
+            RiskProfile.AGGRESSIVE -> 0.45
+        }
+        val entryLow = roundPrice(max(currentPrice - dailyMoveUnit * 0.36, dayLow * 0.996).coerceAtLeast(0.01))
+        val entryHigh = roundPrice(max(currentPrice + dailyMoveUnit * 0.08, entryLow + 0.02))
+        val idealEntry = roundPrice((entryLow + entryHigh) / 2.0)
+
+        val rawStop = entryLow - dailyMoveUnit * stopFactor
+        val stopLoss = roundPrice(min(rawStop, entryLow - max(currentPrice * 0.008, 0.02)).coerceAtLeast(0.01))
+        val dailyRisk = max(idealEntry - stopLoss, currentPrice * 0.008)
+
+        val rrFloor1 = when (riskProfile) {
+            RiskProfile.CONSERVATIVE -> 1.55
+            RiskProfile.BALANCED -> 1.75
+            RiskProfile.AGGRESSIVE -> 2.0
+        }
+        val target1 = roundPrice(max(idealEntry + dailyRisk * rrFloor1, entryHigh + dailyMoveUnit * 0.65))
+        val target2 = roundPrice(max(target1 + dailyMoveUnit * 0.65, idealEntry + dailyRisk * (rrFloor1 + 1.15)))
+
+        val tp1Pct = ((target1 - idealEntry) / idealEntry) * 100.0
+        val tp2Pct = ((target2 - idealEntry) / idealEntry) * 100.0
+        val stopRiskPct = ((idealEntry - stopLoss) / idealEntry) * 100.0
+        val rr1 = (target1 - idealEntry) / dailyRisk
+        val rr2 = (target2 - idealEntry) / dailyRisk
+
+        // 1. Liquidity & Active Volume Gate (Essential for BIST daily trading!)
+        when {
+            turnoverTl >= 1_000_000_000.0 && volumeRatio >= 1.15 -> {
+                dailyScore += 18
+                reasons.add("Yüksek likidite ve ortalamanın %${((volumeRatio - 1.0) * 100.0).roundToInt()} üzerinde hacim")
+            }
+            turnoverTl >= 300_000_000.0 -> {
+                dailyScore += 11
+                reasons.add("Gün içi rahat giriş-çıkış için güçlü TL işlem hacmi")
+            }
+            turnoverTl < 60_000_000.0 -> {
+                dailyScore -= 12
+            }
+        }
+
+        // 2. Intraday Buyer Control & Net Money Inflow
+        val dayRange = max(dayHigh - dayLow, 0.001)
+        val closeInDayRange = ((currentPrice - dayLow) / dayRange).coerceIn(0.0, 1.0)
+        if (netMoneyFlowTl > 0.0 && closeInDayRange >= 0.58) {
+            dailyScore += 17
+            reasons.add("Gün içi net para girişi ve alıcıların güçlü kontrolü")
+        } else if (netMoneyFlowTl < 0.0 && closeInDayRange < 0.35) {
+            dailyScore -= 16
+        }
+
+        // 3. Short-term Trend & Momentum Alignment (EMA 9 > EMA 20, healthy RSI, rising MACD)
+        if (currentPrice >= ema9 * 0.992 && ema9 >= ema20 * 0.995) {
+            dailyScore += 13
+            reasons.add("Fiyat EMA 9 ve EMA 20 kısa vade trendi üzerinde")
+        } else if (currentPrice < ema20 && ema20 < ema50) {
+            dailyScore -= 12
+        }
+
+        if (rsi14 in 44.0..66.0 && macd.histogram >= macd.prevHistogram) {
+            dailyScore += 12
+            reasons.add("RSI (${rsi14.roundToInt()}) aşırı alıma girmeden pozitif momentumda")
+        } else if (rsi14 > 74.0) {
+            dailyScore -= 18
+        }
+
+        // 4. Intraday Relative Strength vs BIST 100
+        val intradayAlpha = benchmarkDailyChangePct?.let { changePercent - it }
+        if (intradayAlpha != null && intradayAlpha >= 0.8 && changePercent in 0.0..5.2) {
+            dailyScore += 11
+            reasons.add("Bugün BIST 100'den +%${String.format(Locale("tr", "TR"), "%.1f", intradayAlpha)} daha güçlü")
+        } else if (intradayAlpha != null && intradayAlpha <= -2.2) {
+            dailyScore -= 10
+        }
+
+        // 5. Pre-Breakout / Volatility Sweet Spot Bonus
+        val atrPct = (atr14 / currentPrice) * 100.0
+        if (atrPct in 1.8..5.6) {
+            dailyScore += 6
+        }
+        if (preBreakout.readinessScore >= 65 && preBreakout.stage != BreakoutStage.OVEREXTENDED) {
+            dailyScore += 11
+            reasons.add("${preBreakout.stage.label} (${preBreakout.readinessScore}/100) kırılım desteği")
+        }
+        if (fiveDayMoneyFlowTl > 0.0 && mfi14 in 45.0..75.0) {
+            dailyScore += 6
+        }
+
+        // 6. Anti-Chase Guard for Daily Trades (Never suggest chasing +6.2%+ daily surges near ceiling!)
+        val isChaseRisk = changePercent >= 6.2 || rsi14 >= 74.0
+        if (isChaseRisk) {
+            dailyScore -= 26
+        }
+
+        val finalDailyScore = dailyScore.coerceIn(5, 98)
+        val verdict = when {
+            isChaseRisk -> DailyVerdict.AVOID
+            finalDailyScore >= 72 && netMoneyFlowTl >= 0.0 -> DailyVerdict.TOP_PICK
+            finalDailyScore >= 58 -> DailyVerdict.STRONG_DAILY
+            finalDailyScore >= 44 -> DailyVerdict.WATCH
+            else -> DailyVerdict.AVOID
+        }
+
+        if (reasons.isEmpty()) {
+            reasons.add(
+                if (isChaseRisk) {
+                    "Gün içinde sert yükseldiği için geri çekilme beklenmeli"
+                } else {
+                    "Sıkı stop (${formatTlShort(stopLoss)} ₺) ile 1:${String.format(Locale("tr", "TR"), "%.1f", rr1)} günlük risk/ödül planı"
+                }
+            )
+        }
+
+        val dailyNote = when (verdict) {
+            DailyVerdict.TOP_PICK ->
+                "$symbol bugünkü likidite, para girişi ve kısa vade momentumuyla gün içi en dengeli kurulumu sunuyor. ${formatTlShort(entryLow)}–${formatTlShort(entryHigh)} ₺ bandı giriş, ${formatTlShort(target1)} ₺ ilk günlük kâr al, ${formatTlShort(stopLoss)} ₺ sıkı stop olarak takip edilebilir."
+            DailyVerdict.STRONG_DAILY ->
+                "$symbol günlük işlem için pozitif momentum taşıyor. ${formatTlShort(stopLoss)} ₺ altı kapanışlarda stop disiplini korunarak ${formatTlShort(target1)} ₺ hedefi izlenebilir."
+            DailyVerdict.WATCH ->
+                "$symbol şu an bekleme/izleme bölgesinde; gün içi hacimli para girişi teyidi olmadan acele edilmemeli."
+            DailyVerdict.AVOID ->
+                "$symbol bugün kısa vade risk/ödül açısından temkin gerektiriyor; zirveden kovalamak veya zayıf tahtada işlem açmak yerine destek teyidi beklenmeli."
+        }
+
+        return DailyTradeSetup(
+            dailyScore = finalDailyScore,
+            verdict = verdict,
+            entryLow = entryLow,
+            entryHigh = entryHigh,
+            idealEntry = idealEntry,
+            target1 = target1,
+            target2 = target2,
+            stopLoss = stopLoss,
+            target1Pct = tp1Pct,
+            target2Pct = tp2Pct,
+            stopRiskPct = stopRiskPct,
+            riskReward1 = rr1,
+            riskReward2 = rr2,
+            intradayAlphaVsBist100Pct = intradayAlpha,
+            reasons = reasons.take(3),
+            dailyNote = dailyNote
+        )
     }
 
     private fun buildTurkishSummary(

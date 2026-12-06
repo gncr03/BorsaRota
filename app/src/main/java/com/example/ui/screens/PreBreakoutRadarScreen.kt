@@ -24,11 +24,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -37,6 +41,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.BreakoutStage
+import com.example.model.DailyVerdict
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
@@ -103,6 +112,15 @@ fun PreBreakoutRadarScreen(
                 lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
+        }
+
+        if (uiState.topDailyPicks.isNotEmpty()) {
+            item(key = "daily_top_pick_spotlight") {
+                DailyTopPickSpotlightCard(
+                    topPicks = uiState.topDailyPicks,
+                    onOpenStock = onOpenStock
+                )
+            }
         }
 
         item(key = "radar_filters") {
@@ -187,11 +205,18 @@ fun PreBreakoutRadarScreen(
                 }
             }
         } else {
-            items(candidates, key = { "radar_${it.symbol}" }) { analysis ->
-                PreBreakoutRadarCard(
-                    analysis = analysis,
-                    onClick = { onOpenStock(analysis.symbol) }
-                )
+            items(candidates, key = { "radar_${uiState.selectedRadarFilter.name}_${it.symbol}" }) { analysis ->
+                if (uiState.selectedRadarFilter == RadarFilter.DAILY_PICKS) {
+                    DailyCandidateCard(
+                        analysis = analysis,
+                        onClick = { onOpenStock(analysis.symbol) }
+                    )
+                } else {
+                    PreBreakoutRadarCard(
+                        analysis = analysis,
+                        onClick = { onOpenStock(analysis.symbol) }
+                    )
+                }
             }
         }
 
@@ -326,6 +351,395 @@ private fun RadarHeroCard(
                 value = avgUpsidePct?.let { BistFormatters.formatPercent(it) } ?: "-",
                 accent = marketColors.emaFast,
                 modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyTopPickSpotlightCard(
+    topPicks: List<StockAnalysis>,
+    onOpenStock: (String) -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    var selectedIdx by remember(topPicks.map { it.symbol }) { mutableIntStateOf(0) }
+    val active = topPicks.getOrElse(selectedIdx) { topPicks.first() }
+    val daily = active.dailySetup
+    val isUp = active.changePercent >= 0.0
+    val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
+
+    val spotlightGradient = Brush.verticalGradient(
+        colors = listOf(
+            marketColors.neutralContainer.copy(alpha = 0.55f),
+            MaterialTheme.colorScheme.surface
+        )
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(spotlightGradient)
+            .border(1.4.dp, marketColors.neutral.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+            .testTag("daily_top_pick_spotlight")
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.EmojiEvents,
+                    contentDescription = null,
+                    tint = marketColors.neutral,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "GÜNÜN ÖNE ÇIKAN GÜNLÜK FIRSATI",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = marketColors.neutral
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(marketColors.bullishContainer)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = daily.verdict.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = marketColors.bullish
+                )
+            }
+        }
+
+        if (topPicks.size > 1) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                topPicks.forEachIndexed { idx, pick ->
+                    val isSelected = idx == selectedIdx
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { selectedIdx = idx },
+                        label = {
+                            Text(
+                                text = "#${idx + 1} ${pick.symbol} (${pick.dailySetup.dailyScore})",
+                                style = NumericLabelStyle.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("top_pick_tab_${idx + 1}"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.neutralContainer,
+                            selectedLabelColor = marketColors.neutral
+                        )
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReadinessScoreRing(
+                score = daily.dailyScore,
+                accent = marketColors.bullish
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = active.symbol,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = active.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = BistFormatters.formatTl(active.currentPrice),
+                    style = NumericTitleStyle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = BistFormatters.formatPercent(active.changePercent),
+                    style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold),
+                    color = changeColor
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Tight Daily Action Grid
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DailySpotTile(
+                label = "Günlük Alım",
+                value = "${BistFormatters.formatPricePlain(daily.entryLow)}–${BistFormatters.formatPricePlain(daily.entryHigh)}",
+                sub = "Giriş Bandı",
+                accent = marketColors.bullish,
+                modifier = Modifier.weight(1.15f)
+            )
+            DailySpotTile(
+                label = "Günlük Hedef",
+                value = "${BistFormatters.formatPricePlain(daily.target1)} ₺",
+                sub = "${BistFormatters.formatPercent(daily.target1Pct)} • R/Ö ${BistFormatters.formatRiskReward(daily.riskReward1)}",
+                accent = marketColors.neutral,
+                modifier = Modifier.weight(1f)
+            )
+            DailySpotTile(
+                label = "Sıkı Stop",
+                value = "${BistFormatters.formatPricePlain(daily.stopLoss)} ₺",
+                sub = BistFormatters.formatPercent(-daily.stopRiskPct),
+                accent = marketColors.bearish,
+                modifier = Modifier.weight(0.85f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        daily.reasons.forEach { reason ->
+            Row(
+                modifier = Modifier.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = marketColors.bullish,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = { onOpenStock(active.symbol) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_top_pick_detail_button"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = marketColors.bullish,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
+        ) {
+            Text(
+                text = "${active.symbol} Günlük Planı & Lot Hesabını Aç",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailySpotTile(
+    label: String,
+    value: String,
+    sub: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+            .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 9.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = NumericBodyStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+            color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = sub,
+            style = NumericLabelStyle.copy(fontSize = 9.5.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DailyCandidateCard(
+    analysis: StockAnalysis,
+    onClick: () -> Unit
+) {
+    val marketColors = LocalMarketColors.current
+    val daily = analysis.dailySetup
+    val isUp = analysis.changePercent >= 0.0
+    val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
+
+    val verdictAccent = when (daily.verdict) {
+        DailyVerdict.TOP_PICK -> marketColors.bullish
+        DailyVerdict.STRONG_DAILY -> marketColors.emaFast
+        DailyVerdict.WATCH -> marketColors.neutral
+        DailyVerdict.AVOID -> marketColors.bearish
+    }
+    val verdictBg = when (daily.verdict) {
+        DailyVerdict.TOP_PICK -> marketColors.bullishContainer
+        DailyVerdict.STRONG_DAILY -> MaterialTheme.colorScheme.surfaceContainerHigh
+        DailyVerdict.WATCH -> marketColors.neutralContainer
+        DailyVerdict.AVOID -> marketColors.bearishContainer
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("daily_card_${analysis.symbol}")
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ReadinessScoreRing(score = daily.dailyScore, accent = verdictAccent)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = analysis.symbol,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(verdictBg)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = daily.verdict.label,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = verdictAccent
+                        )
+                    }
+                }
+                Text(
+                    text = analysis.displayName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = BistFormatters.formatTl(analysis.currentPrice),
+                    style = NumericTitleStyle.copy(fontSize = 16.sp),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = BistFormatters.formatPercent(analysis.changePercent),
+                    style = NumericLabelStyle.copy(fontWeight = FontWeight.SemiBold),
+                    color = changeColor
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1.1f)) {
+                Text("Günlük Giriş", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${BistFormatters.formatPricePlain(daily.entryLow)}–${BistFormatters.formatPricePlain(daily.entryHigh)}",
+                    style = NumericBodyStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = marketColors.bullish
+                )
+            }
+            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Günlük TP1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${BistFormatters.formatPricePlain(daily.target1)} (${BistFormatters.formatPercent(daily.target1Pct)})",
+                    style = NumericBodyStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
+                    color = marketColors.neutral
+                )
+            }
+            Column(modifier = Modifier.weight(0.9f), horizontalAlignment = Alignment.End) {
+                Text("Sıkı Stop", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = "${BistFormatters.formatPricePlain(daily.stopLoss)} ₺",
+                    style = NumericBodyStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = marketColors.bearish
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Hacim ${BistFormatters.formatCompactTl(analysis.turnoverTl)} • Akış ${BistFormatters.formatSignedCompactTl(analysis.netMoneyFlowTl)}",
+                style = NumericLabelStyle.copy(fontSize = 10.5.sp),
+                color = if (analysis.netMoneyFlowTl >= 0.0) marketColors.bullish else marketColors.bearish
+            )
+            Text(
+                text = "R/Ö ${BistFormatters.formatRiskReward(daily.riskReward1)}",
+                style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

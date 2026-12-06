@@ -201,6 +201,7 @@ fun StockDetailScreen(
         }
 
         val data = analysis ?: return
+        var isDailyTradeMode by remember(data.symbol) { mutableStateOf(true) }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -251,9 +252,59 @@ fun StockDetailScreen(
                 }
             }
 
-            // 3. Actionable Buy / Sell / Stop-Loss Plan Card
+            // 2b. Daily Scalp vs Swing Plan Mode Toggle
+            item(key = "trade_mode_toggle") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = isDailyTradeMode,
+                        onClick = { isDailyTradeMode = true },
+                        label = {
+                            Text(
+                                text = "Günlük İşlem (${data.dailySetup.dailyScore}/100)",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isDailyTradeMode) FontWeight.Bold else FontWeight.Medium
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("mode_daily_trade"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.neutralContainer,
+                            selectedLabelColor = marketColors.neutral
+                        )
+                    )
+                    FilterChip(
+                        selected = !isDailyTradeMode,
+                        onClick = { isDailyTradeMode = false },
+                        label = {
+                            Text(
+                                text = "Swing / Orta Vade",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (!isDailyTradeMode) FontWeight.Bold else FontWeight.Medium
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("mode_swing_trade"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish
+                        )
+                    )
+                }
+            }
+
+            // 3. Actionable Buy / Sell / Stop-Loss Plan Card (Daily or Swing)
             item(key = "trade_plan_card") {
-                TradePlanHeroCard(analysis = data)
+                TradePlanHeroCard(
+                    analysis = data,
+                    isDailyMode = isDailyTradeMode
+                )
             }
 
             // 3b. Pre-Breakout Radar & Phased Execution Plan
@@ -273,7 +324,10 @@ fun StockDetailScreen(
 
             // 6. Interactive Position & Profit/Loss Calculator
             item(key = "position_calc") {
-                PositionCalculatorCard(analysis = data)
+                PositionCalculatorCard(
+                    analysis = data,
+                    isDailyMode = isDailyTradeMode
+                )
             }
 
             // 7. Technical Indicators Breakdown
@@ -453,9 +507,28 @@ private fun MoneyFlowDetailStrip(analysis: StockAnalysis) {
 }
 
 @Composable
-private fun TradePlanHeroCard(analysis: StockAnalysis) {
+private fun TradePlanHeroCard(
+    analysis: StockAnalysis,
+    isDailyMode: Boolean
+) {
     val marketColors = LocalMarketColors.current
     val plan = analysis.tradePlan
+    val daily = analysis.dailySetup
+
+    val buyLow = if (isDailyMode) daily.entryLow else plan.buyZoneLow
+    val buyHigh = if (isDailyMode) daily.entryHigh else plan.buyZoneHigh
+    val idealEntry = if (isDailyMode) daily.idealEntry else plan.idealEntry
+    val target1 = if (isDailyMode) daily.target1 else plan.target1
+    val target2 = if (isDailyMode) daily.target2 else plan.target2
+    val stopLoss = if (isDailyMode) daily.stopLoss else plan.stopLoss
+    val tp1Pct = if (isDailyMode) daily.target1Pct else plan.upsideTp1Pct
+    val tp2Pct = if (isDailyMode) daily.target2Pct else plan.upsideTp2Pct
+    val riskPct = if (isDailyMode) daily.stopRiskPct else plan.riskPct
+    val rr1 = if (isDailyMode) daily.riskReward1 else plan.riskRewardTp1
+    val rr2 = if (isDailyMode) daily.riskReward2 else plan.riskRewardTp2
+    val statusBadge = if (isDailyMode) daily.verdict.label else plan.entryStatusLabel
+    val noteText = if (isDailyMode) daily.dailyNote else analysis.summaryText
+
     val bgBrush = Brush.verticalGradient(
         colors = listOf(
             MaterialTheme.colorScheme.surfaceContainer,
@@ -468,7 +541,11 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
             .background(bgBrush)
-            .border(1.dp, marketColors.bullish.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+            .border(
+                1.dp,
+                (if (isDailyMode) marketColors.neutral else marketColors.bullish).copy(alpha = 0.45f),
+                RoundedCornerShape(22.dp)
+            )
             .padding(16.dp)
     ) {
         Row(
@@ -478,12 +555,12 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
         ) {
             Column {
                 Text(
-                    text = "Alım-Satım Planı",
+                    text = if (isDailyMode) "Günlük İşlem Planı (Kısa Vade)" else "Alım-Satım Planı (Swing)",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${analysis.riskProfile.label} Profil • ${analysis.timeframe.displayTitle}",
+                    text = "${analysis.riskProfile.label} Profil • ${if (isDailyMode) "Gün İçi / 1-2 Gün" else analysis.timeframe.displayTitle}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -492,22 +569,18 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        when {
-                            plan.isCurrentlyInBuyZone -> marketColors.bullishContainer
-                            plan.isCurrentlyAtSellTarget -> marketColors.neutralContainer
-                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
-                        }
+                        if (isDailyMode) marketColors.neutralContainer
+                        else if (plan.isCurrentlyInBuyZone) marketColors.bullishContainer
+                        else MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = plan.entryStatusLabel,
+                    text = statusBadge,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = when {
-                        plan.isCurrentlyInBuyZone -> marketColors.bullish
-                        plan.isCurrentlyAtSellTarget -> marketColors.neutral
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
+                    color = if (isDailyMode) marketColors.neutral
+                    else if (plan.isCurrentlyInBuyZone) marketColors.bullish
+                    else MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -529,12 +602,14 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.label_buy_zone),
+                    text = if (isDailyMode) "Günlük Giriş Bölgesi" else stringResource(R.string.label_buy_zone),
                     style = MaterialTheme.typography.labelLarge,
                     color = marketColors.bullish
                 )
                 Text(
-                    text = if (plan.isCurrentlyInBuyZone) {
+                    text = if (isDailyMode) {
+                        "Günlük Skor ${daily.dailyScore}/100"
+                    } else if (plan.isCurrentlyInBuyZone) {
                         "Fiyat şu an bu aralıkta"
                     } else {
                         "Güncel fiyata ${BistFormatters.formatPercent(plan.distanceToBuyZonePct)}"
@@ -545,13 +620,13 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "${BistFormatters.formatTl(plan.buyZoneLow)}  —  ${BistFormatters.formatTl(plan.buyZoneHigh)}",
+                text = "${BistFormatters.formatTl(buyLow)}  —  ${BistFormatters.formatTl(buyHigh)}",
                 style = NumericTitleStyle.copy(fontSize = 19.sp, fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = "İdeal Kademeli Giriş Ortalaması: ${BistFormatters.formatTl(plan.idealEntry)}",
+                text = "İdeal Giriş Ortalaması: ${BistFormatters.formatTl(idealEntry)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -565,17 +640,17 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             PlanMetricTile(
-                title = stringResource(R.string.label_target_1),
-                price = BistFormatters.formatTl(plan.target1),
-                subtitle = "${BistFormatters.formatPercent(plan.upsideTp1Pct)}  •  R/Ö ${BistFormatters.formatRiskReward(plan.riskRewardTp1)}",
+                title = if (isDailyMode) "Günlük 1. Hedef" else stringResource(R.string.label_target_1),
+                price = BistFormatters.formatTl(target1),
+                subtitle = "${BistFormatters.formatPercent(tp1Pct)}  •  R/Ö ${BistFormatters.formatRiskReward(rr1)}",
                 accent = marketColors.bullish,
                 container = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
                 modifier = Modifier.weight(1f)
             )
             PlanMetricTile(
-                title = stringResource(R.string.label_target_2),
-                price = BistFormatters.formatTl(plan.target2),
-                subtitle = "${BistFormatters.formatPercent(plan.upsideTp2Pct)}  •  R/Ö ${BistFormatters.formatRiskReward(plan.riskRewardTp2)}",
+                title = if (isDailyMode) "Günlük 2. Hedef" else stringResource(R.string.label_target_2),
+                price = BistFormatters.formatTl(target2),
+                subtitle = "${BistFormatters.formatPercent(tp2Pct)}  •  R/Ö ${BistFormatters.formatRiskReward(rr2)}",
                 accent = marketColors.neutral,
                 container = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
                 modifier = Modifier.weight(1f)
@@ -605,19 +680,19 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = stringResource(R.string.label_stop_loss),
+                        text = if (isDailyMode) "Sıkı Günlük Stop-Loss" else stringResource(R.string.label_stop_loss),
                         style = MaterialTheme.typography.labelLarge,
                         color = marketColors.bearish
                     )
                     Text(
-                        text = "Risk oranı ${BistFormatters.formatPercent(-plan.riskPct)}",
+                        text = "Risk oranı ${BistFormatters.formatPercent(-riskPct)}",
                         style = NumericLabelStyle.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
             Text(
-                text = BistFormatters.formatTl(plan.stopLoss),
+                text = BistFormatters.formatTl(stopLoss),
                 style = NumericTitleStyle.copy(fontWeight = FontWeight.Bold),
                 color = marketColors.bearish
             )
@@ -628,7 +703,7 @@ private fun TradePlanHeroCard(analysis: StockAnalysis) {
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = analysis.summaryText,
+            text = noteText,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -854,17 +929,24 @@ private fun PlanMetricTile(
 }
 
 @Composable
-private fun PositionCalculatorCard(analysis: StockAnalysis) {
+private fun PositionCalculatorCard(
+    analysis: StockAnalysis,
+    isDailyMode: Boolean
+) {
     val marketColors = LocalMarketColors.current
-    val plan = analysis.tradePlan
+    val idealEntry = if (isDailyMode) analysis.dailySetup.idealEntry else analysis.tradePlan.idealEntry
+    val target1 = if (isDailyMode) analysis.dailySetup.target1 else analysis.tradePlan.target1
+    val target2 = if (isDailyMode) analysis.dailySetup.target2 else analysis.tradePlan.target2
+    val stopLoss = if (isDailyMode) analysis.dailySetup.stopLoss else analysis.tradePlan.stopLoss
+
     var budgetText by remember(analysis.symbol) { mutableStateOf("25000") }
     val budget = budgetText.replace(".", "").replace(",", ".").toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
 
-    val lots = if (plan.idealEntry > 0.0) floor(budget / plan.idealEntry).toLong() else 0L
-    val invested = lots * plan.idealEntry
-    val profit1 = lots * (plan.target1 - plan.idealEntry)
-    val profit2 = lots * (plan.target2 - plan.idealEntry)
-    val maxLoss = lots * (plan.idealEntry - plan.stopLoss)
+    val lots = if (idealEntry > 0.0) floor(budget / idealEntry).toLong() else 0L
+    val invested = lots * idealEntry
+    val profit1 = lots * (target1 - idealEntry)
+    val profit2 = lots * (target2 - idealEntry)
+    val maxLoss = lots * (idealEntry - stopLoss)
 
     Column(
         modifier = Modifier
@@ -951,7 +1033,7 @@ private fun PositionCalculatorCard(analysis: StockAnalysis) {
             CalcMetric(
                 label = stringResource(R.string.label_max_risk),
                 value = "-${BistFormatters.formatTl(maxLoss)}",
-                sub = "Stop: ${BistFormatters.formatPricePlain(plan.stopLoss)}",
+                sub = "Stop: ${BistFormatters.formatPricePlain(stopLoss)}",
                 color = marketColors.bearish,
                 align = Alignment.End
             )

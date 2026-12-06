@@ -188,4 +188,99 @@ class TechnicalAnalysisEngineTest {
             spikedAnalysis.preBreakout.stage
         )
     }
+
+    @Test
+    fun dailyTradeSetupMaintainsTightOrderingAndAvoidsOverextendedSpikes() {
+        val candles = buildTrendCandles(startPrice = 150.0, driftPerBar = 0.55)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+
+        // Healthy liquid daily leader: +2.4% vs BIST 100 +0.2%, closing near high with strong volume
+        val strongLast = last.copy(
+            open = prev.close * 1.003,
+            low = prev.close * 0.998,
+            close = prev.close * 1.024,
+            high = prev.close * 1.026,
+            volume = 12_000_000L
+        )
+        val strongCandles = candles.dropLast(1) + strongLast
+
+        RiskProfile.entries.forEach { profile ->
+            val analysis = TechnicalAnalysisEngine.analyze(
+                stock = testStock,
+                candles = strongCandles,
+                livePrice = strongLast.close,
+                previousCloseMeta = prev.close,
+                dayHighMeta = strongLast.high,
+                dayLowMeta = strongLast.low,
+                liveVolumeMeta = strongLast.volume,
+                timeframe = AnalysisTimeframe.SWING,
+                riskProfile = profile,
+                benchmark20dReturnPct = 1.0,
+                benchmarkDailyChangePct = 0.2
+            )
+
+            val daily = analysis.dailySetup
+            assertTrue("Daily stop < entryLow", daily.stopLoss < daily.entryLow)
+            assertTrue("Daily entryLow <= idealEntry", daily.entryLow <= daily.idealEntry)
+            assertTrue("Daily idealEntry <= entryHigh", daily.idealEntry <= daily.entryHigh)
+            assertTrue("Daily entryHigh < target1", daily.entryHigh < daily.target1)
+            assertTrue("Daily target1 < target2", daily.target1 < daily.target2)
+            assertTrue("Daily R/R1 >= 1.4", daily.riskReward1 >= 1.4)
+            assertTrue("Daily R/R2 > R/R1", daily.riskReward2 > daily.riskReward1)
+            assertTrue("Daily score in 5..98", daily.dailyScore in 5..98)
+            assertTrue("Daily reasons populated", daily.reasons.isNotEmpty())
+            assertTrue(
+                "Intraday alpha positive vs benchmark",
+                (daily.intradayAlphaVsBist100Pct ?: -99.0) > 1.5
+            )
+        }
+
+        val strongBalanced = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = strongCandles,
+            livePrice = strongLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = strongLast.high,
+            dayLowMeta = strongLast.low,
+            liveVolumeMeta = strongLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 1.0,
+            benchmarkDailyChangePct = 0.2
+        )
+
+        // Overextended +8.5% spike should trigger anti-chase AVOID verdict
+        val chasedLast = last.copy(
+            open = prev.close * 1.02,
+            low = prev.close * 1.015,
+            close = prev.close * 1.085,
+            high = prev.close * 1.09,
+            volume = 12_000_000L
+        )
+        val chasedCandles = candles.dropLast(1) + chasedLast
+        val chasedAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = chasedCandles,
+            livePrice = chasedLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = chasedLast.high,
+            dayLowMeta = chasedLast.low,
+            liveVolumeMeta = chasedLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 1.0,
+            benchmarkDailyChangePct = 0.2
+        )
+
+        assertEquals(
+            com.example.model.DailyVerdict.AVOID,
+            chasedAnalysis.dailySetup.verdict
+        )
+        assertTrue(
+            "Healthy daily leader should score higher than chased spike",
+            strongBalanced.dailySetup.dailyScore > chasedAnalysis.dailySetup.dailyScore
+        )
+    }
 }
+
