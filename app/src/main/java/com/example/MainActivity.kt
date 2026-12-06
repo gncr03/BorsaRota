@@ -212,6 +212,12 @@ private fun MainContentHost(
         StockDetailScreen(
             symbol = activeSymbol,
             analysis = uiState.detailAnalysis,
+            depth = uiState.detailDepth,
+            masterReport = uiState.detailMasterReport,
+            priceTickDirection = uiState.detailPriceTickDirection,
+            livePulseCount = uiState.detailLivePulseCount,
+            isDepthLoading = uiState.isDepthLoading,
+            depthError = uiState.detailDepthError,
             selectedTimeframe = uiState.detailTimeframe,
             isLoading = uiState.isDetailLoading,
             error = uiState.detailError,
@@ -222,6 +228,7 @@ private fun MainContentHost(
             onSelectTimeframe = { viewModel.changeDetailTimeframe(it) },
             onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
             onRetry = { viewModel.retryDetail() },
+            onRefreshDepth = { viewModel.refreshDepthOnly() },
             modifier = modifier
         )
     } else {

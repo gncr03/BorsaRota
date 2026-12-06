@@ -282,5 +282,147 @@ class TechnicalAnalysisEngineTest {
             strongBalanced.dailySetup.dailyScore > chasedAnalysis.dailySetup.dailyScore
         )
     }
+
+    @Test
+    fun marketDepthEngineComputesBistTicksVwapPocAndOrderedBook() {
+        assertEquals(0.01, com.example.data.MarketDepthEngine.bistTickSize(15.0), 1e-6)
+        assertEquals(0.02, com.example.data.MarketDepthEngine.bistTickSize(32.5), 1e-6)
+        assertEquals(0.05, com.example.data.MarketDepthEngine.bistTickSize(80.0), 1e-6)
+        assertEquals(0.10, com.example.data.MarketDepthEngine.bistTickSize(145.0), 1e-6)
+        assertEquals(0.25, com.example.data.MarketDepthEngine.bistTickSize(310.0), 1e-6)
+        assertEquals(0.50, com.example.data.MarketDepthEngine.bistTickSize(720.0), 1e-6)
+        assertEquals(1.00, com.example.data.MarketDepthEngine.bistTickSize(1500.0), 1e-6)
+        assertEquals(2.50, com.example.data.MarketDepthEngine.bistTickSize(2800.0), 1e-6)
+
+        val baseTs = 1_710_000_000L
+        val intradayBars = List(30) { i ->
+            val center = 148.0 + (i - 15) * 0.20
+            Candle(
+                timestampSec = baseTs + i * 60L,
+                open = center - 0.10,
+                high = center + 0.25,
+                low = center - 0.20,
+                close = center + 0.15,
+                volume = if (i == 15) 450_000L else 40_000L
+            )
+        }
+
+        val depth = com.example.data.MarketDepthEngine.buildDepth(
+            symbol = "THYAO",
+            intradayCandles = intradayBars,
+            livePrice = 148.20,
+            resolution = com.example.model.DepthSourceResolution.INTRADAY_1M
+        )
+
+        assertTrue("Depth profile should be generated", depth != null)
+        val profile = depth!!
+        assertTrue("Bid levels non-empty", profile.bidLevels.isNotEmpty())
+        assertTrue("Ask levels non-empty", profile.askLevels.isNotEmpty())
+        assertTrue("Ladder levels non-empty", profile.ladderLevels.isNotEmpty())
+        assertTrue("Buy pressure in 0..100", profile.buyPressurePct in 0.0..100.0)
+        assertTrue("VWAP within session range", profile.vwap in 144.0..152.0)
+
+        // Bid levels must be strictly descending from current price downward
+        for (i in 0 until profile.bidLevels.lastIndex) {
+            assertTrue(
+                "Bid prices descending",
+                profile.bidLevels[i].price > profile.bidLevels[i + 1].price
+            )
+        }
+        // Ask levels must be strictly ascending above current price
+        for (i in 0 until profile.askLevels.lastIndex) {
+            assertTrue(
+                "Ask prices ascending",
+                profile.askLevels[i].price < profile.askLevels[i + 1].price
+            )
+        }
+        assertTrue(
+            "Lowest ask strictly above highest bid",
+            profile.askLevels.first().price > profile.bidLevels.first().price
+        )
+        assertEquals(1, profile.ladderLevels.count { it.isPoc })
+    }
+
+    @Test
+    fun unifiedAnalysisEngineFusesTechnicalFlowAndLiveDepth() {
+        val candles = buildTrendCandles(startPrice = 200.0, driftPerBar = 0.08)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val healthyLast = last.copy(
+            open = prev.close * 1.002,
+            low = prev.close * 0.998,
+            close = prev.close * 1.018,
+            high = prev.close * 1.020,
+            volume = 10_000_000L
+        )
+        val analysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = candles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 0.8,
+            benchmarkDailyChangePct = 0.2
+        )
+
+        val baseTs = 1_710_000_000L
+        val bullishIntraday = List(25) { i ->
+            val p = analysis.currentPrice - 2.0 + i * 0.09
+            Candle(
+                timestampSec = baseTs + i * 60L,
+                open = p - 0.15,
+                high = p + 0.20,
+                low = p - 0.18,
+                close = p + 0.17,
+                volume = 80_000L
+            )
+        }
+        val bearishIntraday = List(25) { i ->
+            val p = analysis.currentPrice + 3.0 - i * 0.08
+            Candle(
+                timestampSec = baseTs + i * 60L,
+                open = p + 0.18,
+                high = p + 0.20,
+                low = p - 0.22,
+                close = p - 0.19,
+                volume = 80_000L
+            )
+        }
+
+        val bullishDepth = com.example.data.MarketDepthEngine.buildDepth(
+            symbol = "THYAO",
+            intradayCandles = bullishIntraday,
+            livePrice = analysis.currentPrice,
+            resolution = com.example.model.DepthSourceResolution.INTRADAY_1M
+        )
+        val bearishDepth = com.example.data.MarketDepthEngine.buildDepth(
+            symbol = "THYAO",
+            intradayCandles = bearishIntraday,
+            livePrice = analysis.currentPrice,
+            resolution = com.example.model.DepthSourceResolution.INTRADAY_1M
+        )
+
+        val bullishReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, bullishDepth)
+        val bearishReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, bearishDepth)
+
+        assertTrue("Depth included flag true", bullishReport.depthIncluded)
+        assertEquals(5, bullishReport.pillars.size)
+        assertTrue("Master score in 5..98", bullishReport.masterScore in 5..98)
+        assertTrue("Refined stop < entryLow", bullishReport.refinedStopLoss < bullishReport.refinedEntryLow)
+        assertTrue("Refined entryLow < entryHigh", bullishReport.refinedEntryLow < bullishReport.refinedEntryHigh)
+        assertTrue("Refined entryHigh < target1", bullishReport.refinedEntryHigh < bullishReport.refinedTarget1)
+        assertTrue("Refined target1 < target2", bullishReport.refinedTarget1 < bullishReport.refinedTarget2)
+        assertTrue(
+            "Bullish depth (above VWAP + buyer dominance) must beat bearish depth",
+            bullishReport.masterScore > bearishReport.masterScore
+        )
+        assertTrue("Action briefing non-empty", bullishReport.actionBriefing.isNotBlank())
+    }
 }
+
+
 

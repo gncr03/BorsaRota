@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
@@ -43,9 +47,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,14 +69,21 @@ import com.example.R
 import com.example.model.AnalysisTimeframe
 import com.example.model.IndicatorReading
 import com.example.model.IndicatorSignal
+import com.example.model.MarketDepthProfile
+import com.example.model.MasterDecisionReport
+import com.example.model.PriceTickDirection
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.components.LiveSyncStatusPill
+import com.example.ui.components.MarketDepthCard
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.components.SignalScoreGauge
 import com.example.ui.components.StockTradeChartCard
 import com.example.ui.components.SupportResistanceLadder
+import com.example.ui.components.UnifiedDecisionCard
 import com.example.ui.components.signalAccentColor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
 import com.example.ui.theme.NumericDisplayStyle
@@ -82,6 +95,12 @@ import kotlin.math.floor
 fun StockDetailScreen(
     symbol: String,
     analysis: StockAnalysis?,
+    depth: MarketDepthProfile?,
+    masterReport: MasterDecisionReport?,
+    priceTickDirection: PriceTickDirection,
+    livePulseCount: Int,
+    isDepthLoading: Boolean,
+    depthError: String?,
     selectedTimeframe: AnalysisTimeframe,
     isLoading: Boolean,
     error: String?,
@@ -92,6 +111,7 @@ fun StockDetailScreen(
     onSelectTimeframe: (AnalysisTimeframe) -> Unit,
     onToggleFavorite: () -> Unit,
     onRetry: () -> Unit,
+    onRefreshDepth: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -202,29 +222,101 @@ fun StockDetailScreen(
 
         val data = analysis ?: return
         var isDailyTradeMode by remember(data.symbol) { mutableStateOf(true) }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val hasMaster = masterReport != null
+        val depthItemIdx = if (hasMaster) 4 else 3
+        val chartItemIdx = if (hasMaster) 9 else 8
+        val calcItemIdx = if (hasMaster) 11 else 10
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Live Price + Signal Gauge Hero
+            // 0. Live Flashing Price + Signal Gauge Hero
             item(key = "price_hero") {
                 PriceAndGaugeHero(
                     analysis = data,
+                    priceTickDirection = priceTickDirection,
+                    livePulseCount = livePulseCount,
                     autoRefreshEnabled = autoRefreshEnabled,
-                    isSyncing = isLoading,
+                    isSyncing = isLoading || isDepthLoading,
                     secondsUntilNextRefresh = secondsUntilNextRefresh,
                     onRefresh = onRetry
                 )
             }
 
-            // 1b. Money Flow & Trading Volume Strip
+            // 1. Money Flow & Trading Volume Strip
             item(key = "money_flow_strip") {
                 MoneyFlowDetailStrip(analysis = data)
             }
 
-            // 2. Timeframe selector chips
+            // 2. Quick Jump Pills (1-tap jump to Derinlik, Grafik, Lot Hesap)
+            item(key = "quick_jump_row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = true,
+                        onClick = { scope.launch { listState.animateScrollToItem(depthItemIdx) } },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Layers,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = { Text("Derinlik", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("jump_depth_chip"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = marketColors.bullishContainer,
+                            selectedLabelColor = marketColors.bullish,
+                            selectedLeadingIconColor = marketColors.bullish
+                        )
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { scope.launch { listState.animateScrollToItem(chartItemIdx) } },
+                        label = { Text("Grafik", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("jump_chart_chip")
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { scope.launch { listState.animateScrollToItem(calcItemIdx) } },
+                        label = { Text("Lot Hesap", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("jump_calc_chip")
+                    )
+                }
+            }
+
+            // 3. Unified 5-Pillar Master Decision Engine (Price + Tech + Flow + Pre-Breakout + Live Depth)
+            if (masterReport != null) {
+                item(key = "unified_decision_card") {
+                    UnifiedDecisionCard(report = masterReport)
+                }
+            }
+
+            // 4. Continuous Live Market Depth & Kademe Analysis Card
+            item(key = "market_depth_card") {
+                MarketDepthCard(
+                    symbol = data.symbol,
+                    depth = depth,
+                    isLoading = isDepthLoading,
+                    error = depthError,
+                    onRefresh = onRefreshDepth
+                )
+            }
+
+            // 5. Timeframe selector chips
             item(key = "timeframe_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -252,7 +344,7 @@ fun StockDetailScreen(
                 }
             }
 
-            // 2b. Daily Scalp vs Swing Plan Mode Toggle
+            // 6. Daily Scalp vs Swing Plan Mode Toggle
             item(key = "trade_mode_toggle") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -299,7 +391,7 @@ fun StockDetailScreen(
                 }
             }
 
-            // 3. Actionable Buy / Sell / Stop-Loss Plan Card (Daily or Swing)
+            // 7. Actionable Buy / Sell / Stop-Loss Plan Card (Daily or Swing)
             item(key = "trade_plan_card") {
                 TradePlanHeroCard(
                     analysis = data,
@@ -307,7 +399,7 @@ fun StockDetailScreen(
                 )
             }
 
-            // 3b. Pre-Breakout Radar & Phased Execution Plan
+            // 8. Pre-Breakout Radar & Phased Execution Plan
             item(key = "pre_breakout_card") {
                 PreBreakoutDetailCard(analysis = data)
             }
@@ -350,6 +442,8 @@ fun StockDetailScreen(
 @Composable
 private fun PriceAndGaugeHero(
     analysis: StockAnalysis,
+    priceTickDirection: PriceTickDirection,
+    livePulseCount: Int,
     autoRefreshEnabled: Boolean,
     isSyncing: Boolean,
     secondsUntilNextRefresh: Int,
@@ -360,22 +454,60 @@ private fun PriceAndGaugeHero(
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
     val accent = signalAccentColor(analysis.action)
 
+    var activeFlash by remember(analysis.symbol) { mutableStateOf(PriceTickDirection.UNCHANGED) }
+    LaunchedEffect(livePulseCount) {
+        if (livePulseCount > 0 && priceTickDirection != PriceTickDirection.UNCHANGED) {
+            activeFlash = priceTickDirection
+            delay(650L)
+            activeFlash = PriceTickDirection.UNCHANGED
+        }
+    }
+    val priceFlashBg by animateColorAsState(
+        targetValue = when (activeFlash) {
+            PriceTickDirection.UP -> marketColors.bullishContainer
+            PriceTickDirection.DOWN -> marketColors.bearishContainer
+            PriceTickDirection.UNCHANGED -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "live_price_flash_bg"
+    )
+    val priceFlashBorder by animateColorAsState(
+        targetValue = when (activeFlash) {
+            PriceTickDirection.UP -> marketColors.bullish.copy(alpha = 0.65f)
+            PriceTickDirection.DOWN -> marketColors.bearish.copy(alpha = 0.65f)
+            PriceTickDirection.UNCHANGED -> marketColors.cardBorder
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "live_price_flash_border"
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, marketColors.cardBorder, RoundedCornerShape(20.dp))
+            .border(1.2.dp, priceFlashBorder, RoundedCornerShape(20.dp))
             .padding(16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = BistFormatters.formatTl(analysis.currentPrice),
-                style = NumericDisplayStyle,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(priceFlashBg)
+                    .padding(horizontal = if (activeFlash != PriceTickDirection.UNCHANGED) 6.dp else 0.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = BistFormatters.formatTl(analysis.currentPrice),
+                    style = NumericDisplayStyle,
+                    color = when (activeFlash) {
+                        PriceTickDirection.UP -> marketColors.bullish
+                        PriceTickDirection.DOWN -> marketColors.bearish
+                        PriceTickDirection.UNCHANGED -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,

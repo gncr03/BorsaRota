@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.BreakoutStage
 import com.example.model.DailyVerdict
+import com.example.model.MarketDepthProfile
+import com.example.model.MasterDecisionReport
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
@@ -118,6 +120,8 @@ fun PreBreakoutRadarScreen(
             item(key = "daily_top_pick_spotlight") {
                 DailyTopPickSpotlightCard(
                     topPicks = uiState.topDailyPicks,
+                    masterReports = uiState.topPickMasterReports,
+                    depths = uiState.topPickDepths,
                     onOpenStock = onOpenStock
                 )
             }
@@ -359,12 +363,18 @@ private fun RadarHeroCard(
 @Composable
 private fun DailyTopPickSpotlightCard(
     topPicks: List<StockAnalysis>,
+    masterReports: Map<String, MasterDecisionReport>,
+    depths: Map<String, MarketDepthProfile>,
     onOpenStock: (String) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     var selectedIdx by remember(topPicks.map { it.symbol }) { mutableIntStateOf(0) }
     val active = topPicks.getOrElse(selectedIdx) { topPicks.first() }
     val daily = active.dailySetup
+    val master = masterReports[active.symbol]
+    val liveDepth = depths[active.symbol]
+    val displayScore = master?.masterScore ?: daily.dailyScore
+    val displayVerdict = master?.verdict?.label ?: daily.verdict.label
     val isUp = active.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
 
@@ -410,7 +420,7 @@ private fun DailyTopPickSpotlightCard(
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = daily.verdict.label,
+                    text = displayVerdict,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = marketColors.bullish
                 )
@@ -425,12 +435,13 @@ private fun DailyTopPickSpotlightCard(
             ) {
                 topPicks.forEachIndexed { idx, pick ->
                     val isSelected = idx == selectedIdx
+                    val chipScore = masterReports[pick.symbol]?.masterScore ?: pick.dailySetup.dailyScore
                     FilterChip(
                         selected = isSelected,
                         onClick = { selectedIdx = idx },
                         label = {
                             Text(
-                                text = "#${idx + 1} ${pick.symbol} (${pick.dailySetup.dailyScore})",
+                                text = "#${idx + 1} ${pick.symbol} ($chipScore)",
                                 style = NumericLabelStyle.copy(
                                     fontSize = 11.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
@@ -457,7 +468,7 @@ private fun DailyTopPickSpotlightCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             ReadinessScoreRing(
-                score = daily.dailyScore,
+                score = displayScore,
                 accent = marketColors.bullish
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -491,32 +502,66 @@ private fun DailyTopPickSpotlightCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Tight Daily Action Grid
+        // Tight Daily Action Grid (refined with live depth walls when available)
+        val entryLow = master?.refinedEntryLow ?: daily.entryLow
+        val entryHigh = master?.refinedEntryHigh ?: daily.entryHigh
+        val target1 = master?.refinedTarget1 ?: daily.target1
+        val stopLoss = master?.refinedStopLoss ?: daily.stopLoss
+        val rr1 = master?.refinedRiskReward ?: daily.riskReward1
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             DailySpotTile(
                 label = "Günlük Alım",
-                value = "${BistFormatters.formatPricePlain(daily.entryLow)}–${BistFormatters.formatPricePlain(daily.entryHigh)}",
-                sub = "Giriş Bandı",
+                value = "${BistFormatters.formatPricePlain(entryLow)}–${BistFormatters.formatPricePlain(entryHigh)}",
+                sub = if (liveDepth != null) "Derinlik Onaylı" else "Giriş Bandı",
                 accent = marketColors.bullish,
                 modifier = Modifier.weight(1.15f)
             )
             DailySpotTile(
                 label = "Günlük Hedef",
-                value = "${BistFormatters.formatPricePlain(daily.target1)} ₺",
-                sub = "${BistFormatters.formatPercent(daily.target1Pct)} • R/Ö ${BistFormatters.formatRiskReward(daily.riskReward1)}",
+                value = "${BistFormatters.formatPricePlain(target1)} ₺",
+                sub = "${BistFormatters.formatPercent(daily.target1Pct)} • R/Ö ${BistFormatters.formatRiskReward(rr1)}",
                 accent = marketColors.neutral,
                 modifier = Modifier.weight(1f)
             )
             DailySpotTile(
                 label = "Sıkı Stop",
-                value = "${BistFormatters.formatPricePlain(daily.stopLoss)} ₺",
+                value = "${BistFormatters.formatPricePlain(stopLoss)} ₺",
                 sub = BistFormatters.formatPercent(-daily.stopRiskPct),
                 accent = marketColors.bearish,
                 modifier = Modifier.weight(0.85f)
             )
+        }
+
+        if (liveDepth != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "VWAP ${BistFormatters.formatPricePlain(liveDepth.vwap)} ₺",
+                    style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (active.currentPrice >= liveDepth.vwap) marketColors.bullish else marketColors.bearish
+                )
+                Text(
+                    text = "POC ${BistFormatters.formatPricePlain(liveDepth.pocPrice)} ₺",
+                    style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = marketColors.neutral
+                )
+                Text(
+                    text = "Alıcı %${liveDepth.buyPressurePct.toInt()}",
+                    style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                    color = if (liveDepth.buyPressurePct >= 50.0) marketColors.bullish else marketColors.bearish
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))

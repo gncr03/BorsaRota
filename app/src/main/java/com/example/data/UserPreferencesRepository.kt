@@ -20,7 +20,7 @@ data class UserSettings(
     val riskProfile: RiskProfile = RiskProfile.BALANCED,
     val darkTheme: Boolean = true,
     val autoRefreshEnabled: Boolean = true,
-    val autoRefreshIntervalSec: Int = 30
+    val autoRefreshIntervalSec: Int = 15
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -45,7 +45,7 @@ class UserPreferencesRepository(private val context: Context) {
         val profile = RiskProfile.entries.firstOrNull { it.name == profileName } ?: RiskProfile.BALANCED
         val darkTheme = prefs[Keys.DARK_THEME] ?: true
         val autoRefreshEnabled = prefs[Keys.AUTO_REFRESH_ENABLED] ?: true
-        val intervalSec = (prefs[Keys.AUTO_REFRESH_INTERVAL_SEC] ?: 30).coerceIn(15, 120)
+        val intervalSec = (prefs[Keys.AUTO_REFRESH_INTERVAL_SEC] ?: 15).coerceIn(5, 120)
         UserSettings(
             favoriteSymbols = favorites,
             riskProfile = profile,
@@ -93,7 +93,7 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setAutoRefreshIntervalSec(seconds: Int) {
         context.bistDataStore.edit { prefs ->
-            prefs[Keys.AUTO_REFRESH_INTERVAL_SEC] = seconds.coerceIn(15, 120)
+            prefs[Keys.AUTO_REFRESH_INTERVAL_SEC] = seconds.coerceIn(5, 120)
         }
     }
 }

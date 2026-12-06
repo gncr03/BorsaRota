@@ -2,6 +2,8 @@ package com.example.data
 
 import com.example.model.AnalysisTimeframe
 import com.example.model.Candle
+import com.example.model.DepthSourceResolution
+import com.example.model.MarketDepthProfile
 import com.example.model.MarketIndexQuote
 import com.example.model.RiskProfile
 import com.example.model.StockAnalysis
@@ -124,6 +126,75 @@ class BistRepository(
         }.awaitAll().filterNotNull()
     }
 
+    data class LiveQuoteAndDepth(
+        val symbol: String,
+        val livePrice: Double?,
+        val previousClose: Double?,
+        val dayHigh: Double?,
+        val dayLow: Double?,
+        val liveVolume: Long?,
+        val depth: MarketDepthProfile,
+        val fetchedAtMillis: Long
+    )
+
+    suspend fun fetchLiveQuoteAndDepth(
+        rawSymbol: String,
+        forceRefresh: Boolean = false
+    ): Result<LiveQuoteAndDepth> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanSymbol = BistStockCatalog.normalizeSymbol(rawSymbol)
+            require(cleanSymbol.length in 2..8) { "Geçerli bir BIST hisse kodu girin." }
+            val yahooTicker = BistStockCatalog.toYahooTicker(cleanSymbol)
+
+            val oneMinuteChart = runCatching {
+                fetchRawChart(
+                    yahooTicker = yahooTicker,
+                    range = "1d",
+                    interval = "1m",
+                    forceRefresh = forceRefresh,
+                    ttlMillis = 4_000L
+                )
+            }.getOrNull()
+
+            val (chart, resolution) = if (oneMinuteChart != null && oneMinuteChart.candles.size >= 8) {
+                oneMinuteChart to DepthSourceResolution.INTRADAY_1M
+            } else {
+                val fiveMinuteChart = fetchRawChart(
+                    yahooTicker = yahooTicker,
+                    range = "5d",
+                    interval = "5m",
+                    forceRefresh = forceRefresh,
+                    ttlMillis = 15_000L
+                )
+                fiveMinuteChart to DepthSourceResolution.INTRADAY_5M
+            }
+
+            val depth = MarketDepthEngine.buildDepth(
+                symbol = cleanSymbol,
+                intradayCandles = chart.candles,
+                livePrice = chart.livePrice,
+                resolution = resolution,
+                nowMillis = chart.fetchedAtMillis
+            ) ?: error("$cleanSymbol için gün içi kademe hacim verisi oluşturulamadı.")
+
+            LiveQuoteAndDepth(
+                symbol = cleanSymbol,
+                livePrice = chart.livePrice ?: chart.candles.lastOrNull()?.close,
+                previousClose = chart.previousClose,
+                dayHigh = chart.dayHigh,
+                dayLow = chart.dayLow,
+                liveVolume = chart.liveVolume,
+                depth = depth,
+                fetchedAtMillis = chart.fetchedAtMillis
+            )
+        }
+    }
+
+    suspend fun fetchMarketDepth(
+        rawSymbol: String,
+        forceRefresh: Boolean = false
+    ): Result<MarketDepthProfile> = fetchLiveQuoteAndDepth(rawSymbol, forceRefresh).map { it.depth }
+
     fun clearCache() {
         chartCache.clear()
     }
@@ -132,13 +203,14 @@ class BistRepository(
         yahooTicker: String,
         range: String,
         interval: String,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        ttlMillis: Long = cacheTtlMillis
     ): CachedChart {
         val key = "$yahooTicker|$range|$interval"
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
             chartCache[key]?.let { existing ->
-                if (now - existing.fetchedAtMillis <= cacheTtlMillis) {
+                if (now - existing.fetchedAtMillis <= ttlMillis) {
                     return existing
                 }
             }

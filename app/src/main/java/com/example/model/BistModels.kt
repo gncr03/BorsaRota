@@ -226,3 +226,81 @@ data class MarketIndexQuote(
     val changeAmount: Double,
     val changePercent: Double
 )
+
+enum class DepthSourceResolution(val label: String) {
+    INTRADAY_1M("1dk Canlı Kademe"),
+    INTRADAY_5M("5dk Seans Kademesi")
+}
+
+data class DepthLevel(
+    val price: Double,
+    val buyLots: Long,
+    val sellLots: Long,
+    val totalLots: Long,
+    val totalTurnoverTl: Double,
+    val tradeBarCount: Int,
+    val isPoc: Boolean = false,
+    val isCurrentPriceLevel: Boolean = false
+)
+
+data class MarketDepthProfile(
+    val symbol: String,
+    val currentPrice: Double,
+    val tickStep: Double,
+    val vwap: Double,
+    val pocPrice: Double,
+    val totalBuyLots: Long,
+    val totalSellLots: Long,
+    val totalLots: Long,
+    val buyPressurePct: Double,
+    val bidLevels: List<DepthLevel>,
+    val askLevels: List<DepthLevel>,
+    val ladderLevels: List<DepthLevel>,
+    val resolution: DepthSourceResolution,
+    val sampleBarCount: Int,
+    val updatedAtMillis: Long
+)
+
+enum class PriceTickDirection {
+    UP,
+    DOWN,
+    UNCHANGED
+}
+
+enum class MasterVerdict(val label: String, val shortHint: String) {
+    STRONG_OPPORTUNITY("GÜÇLÜ FIRSAT", "Teknik, para akışı ve derinlik alım yönünde hizalı"),
+    TACTICAL_BUY("KADEMELİ ALIM", "Destek ve VWAP civarı disiplinli kademeli giriş"),
+    WAIT_CONFIRMATION("ONAY BEKLE", "Katmanlar karmaşık, kırılım veya alıcı teyidi beklenmeli"),
+    HIGH_RISK_AVOID("RİSKLİ / UZAK DUR", "Satış baskısı veya zirve kovalama riski yüksek")
+}
+
+data class AnalysisPillar(
+    val name: String,
+    val score: Int,
+    val metricSummary: String,
+    val isBullish: Boolean
+)
+
+data class MasterDecisionReport(
+    val symbol: String,
+    val masterScore: Int,
+    val verdict: MasterVerdict,
+    val depthIncluded: Boolean,
+    val pillars: List<AnalysisPillar>,
+    val refinedEntryLow: Double,
+    val refinedEntryHigh: Double,
+    val refinedTarget1: Double,
+    val refinedTarget2: Double,
+    val refinedStopLoss: Double,
+    val refinedRiskReward: Double,
+    val strongestBidWallPrice: Double?,
+    val strongestAskWallPrice: Double?,
+    val vwapPrice: Double?,
+    val pocPrice: Double?,
+    val buyerPressurePct: Double?,
+    val keyConfirmations: List<String>,
+    val riskWarnings: List<String>,
+    val actionBriefing: String
+)
+
+

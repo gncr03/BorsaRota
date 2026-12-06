@@ -188,14 +188,14 @@ fun StrategyScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(15, 30, 60).forEach { sec ->
+                        listOf(5, 15, 30, 60).forEach { sec ->
                             val selected = settings.autoRefreshIntervalSec == sec
                             FilterChip(
                                 selected = selected,
                                 onClick = { onSelectAutoRefreshInterval(sec) },
                                 label = {
                                     Text(
-                                        text = "$sec sn",
+                                        text = "${sec}sn",
                                         style = NumericLabelStyle.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         )
