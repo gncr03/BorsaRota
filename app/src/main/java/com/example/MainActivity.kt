@@ -34,11 +34,15 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.BistUiState
@@ -60,6 +64,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: BistViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_RESUME -> viewModel.setAppForeground(true)
+                        Lifecycle.Event.ON_PAUSE -> viewModel.setAppForeground(false)
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
 
             BistAnalizTheme(darkTheme = uiState.settings.darkTheme) {
                 BistAnalizApp(
@@ -197,6 +216,8 @@ private fun MainContentHost(
             isLoading = uiState.isDetailLoading,
             error = uiState.detailError,
             isFavorite = activeSymbol in uiState.settings.favoriteSymbols,
+            autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
+            secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
             onBack = { viewModel.closeStockDetail() },
             onSelectTimeframe = { viewModel.changeDetailTimeframe(it) },
             onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
@@ -244,6 +265,8 @@ private fun MainContentHost(
                 settings = uiState.settings,
                 onSelectRiskProfile = viewModel::setRiskProfile,
                 onToggleDarkTheme = viewModel::setDarkTheme,
+                onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
+                onSelectAutoRefreshInterval = viewModel::setAutoRefreshIntervalSec,
                 modifier = modifier
             )
         }

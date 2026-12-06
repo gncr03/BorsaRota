@@ -56,6 +56,7 @@ import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.RadarFilter
+import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
@@ -97,6 +98,9 @@ fun PreBreakoutRadarScreen(
                     "BIST 100 ${BistFormatters.formatIndex(it.price)} (${BistFormatters.formatPercent(it.changePercent)})"
                 },
                 isRefreshing = uiState.isScanning,
+                autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
+                secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
+                lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
         }
@@ -208,6 +212,9 @@ private fun RadarHeroCard(
     avgUpsidePct: Double?,
     bist100Label: String?,
     isRefreshing: Boolean,
+    autoRefreshEnabled: Boolean,
+    secondsUntilNextRefresh: Int,
+    lastSyncedMillis: Long?,
     onRefresh: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
@@ -287,7 +294,16 @@ private fun RadarHeroCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        LiveSyncStatusPill(
+            autoRefreshEnabled = autoRefreshEnabled,
+            isSyncing = isRefreshing,
+            secondsUntilNext = secondsUntilNextRefresh,
+            lastSyncedMillis = lastSyncedMillis,
+            onClick = onRefresh
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),

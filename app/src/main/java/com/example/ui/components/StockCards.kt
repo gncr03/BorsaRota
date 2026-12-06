@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.getValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -94,12 +100,85 @@ fun SignalBadge(
 }
 
 @Composable
+fun LiveSyncStatusPill(
+    autoRefreshEnabled: Boolean,
+    isSyncing: Boolean,
+    secondsUntilNext: Int,
+    lastSyncedMillis: Long?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val infiniteTransition = rememberInfiniteTransition(label = "live_dot_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
+
+    val dotColor = when {
+        !autoRefreshEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        isSyncing -> marketColors.neutral
+        else -> marketColors.bullish
+    }
+    val textColor = when {
+        !autoRefreshEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        isSyncing -> marketColors.neutral
+        else -> marketColors.bullish
+    }
+    val statusText = when {
+        isSyncing -> "Güncelleniyor..."
+        !autoRefreshEnabled -> "Manuel Mod"
+        else -> "CANLI • ${secondsUntilNext}sn"
+    }
+    val timeSuffix = lastSyncedMillis?.let { " • ${BistFormatters.formatUpdatedTimeWithSeconds(it)}" } ?: ""
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (autoRefreshEnabled) marketColors.bullishContainer.copy(alpha = 0.75f)
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .border(
+                1.dp,
+                dotColor.copy(alpha = if (autoRefreshEnabled) 0.4f else 0.2f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)
+            .testTag("live_sync_status_pill")
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor.copy(alpha = if (autoRefreshEnabled) pulseAlpha else 0.7f))
+        )
+        Text(
+            text = "$statusText$timeSuffix",
+            style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+            color = textColor
+        )
+    }
+}
+
+@Composable
 fun Bist100HeaderCard(
     bist100: MarketIndexQuote?,
     buyCount: Int,
     totalScanned: Int,
     riskProfile: RiskProfile,
     isRefreshing: Boolean,
+    autoRefreshEnabled: Boolean,
+    secondsUntilNextRefresh: Int,
+    lastSyncedMillis: Long?,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -219,6 +298,15 @@ fun Bist100HeaderCard(
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        LiveSyncStatusPill(
+            autoRefreshEnabled = autoRefreshEnabled,
+            isSyncing = isRefreshing,
+            secondsUntilNext = secondsUntilNextRefresh,
+            lastSyncedMillis = lastSyncedMillis,
+            onClick = onRefresh
+        )
 
         if (totalScanned > 0) {
             Spacer(modifier = Modifier.height(10.dp))

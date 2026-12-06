@@ -15,10 +15,12 @@ import com.example.model.RiskProfile
 import com.example.model.SignalAction
 import com.example.model.StockAnalysis
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class MainTab(val title: String) {
@@ -66,7 +68,9 @@ data class BistUiState(
     val detailTimeframe: AnalysisTimeframe = AnalysisTimeframe.SWING,
     val detailAnalysis: StockAnalysis? = null,
     val isDetailLoading: Boolean = false,
-    val detailError: String? = null
+    val detailError: String? = null,
+    val secondsUntilNextRefresh: Int = 30,
+    val lastSyncedMillis: Long? = null
 ) {
     val scannedList: List<StockAnalysis>
         get() {
@@ -166,20 +170,46 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
 
     private var scanJob: Job? = null
     private var detailJob: Job? = null
+    private var autoRefreshJob: Job? = null
     private var lastAppliedProfile: RiskProfile? = null
+    private var isForeground: Boolean = true
+    private var lastAutoRefreshResetAt: Long = 0L
 
     init {
         viewModelScope.launch {
             preferences.settingsFlow.collect { newSettings ->
                 val profileChanged = lastAppliedProfile != null && lastAppliedProfile != newSettings.riskProfile
                 lastAppliedProfile = newSettings.riskProfile
-                _uiState.update { it.copy(settings = newSettings) }
+                _uiState.update {
+                    it.copy(
+                        settings = newSettings,
+                        secondsUntilNextRefresh = newSettings.autoRefreshIntervalSec
+                    )
+                }
+                restartAutoRefreshLoop()
                 if (profileChanged) {
                     reanalyzeForNewProfile(newSettings.riskProfile)
                 }
             }
         }
         refreshMarket(forceRefresh = false)
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        if (isForeground == inForeground) return
+        isForeground = inForeground
+        if (inForeground) {
+            val now = System.currentTimeMillis()
+            val lastSync = _uiState.value.lastSyncedMillis ?: 0L
+            val intervalMs = _uiState.value.settings.autoRefreshIntervalSec * 1000L
+            if (_uiState.value.settings.autoRefreshEnabled && now - lastSync >= intervalMs) {
+                triggerLiveTickRefresh()
+            }
+            restartAutoRefreshLoop()
+        } else {
+            autoRefreshJob?.cancel()
+            autoRefreshJob = null
+        }
     }
 
     fun selectTab(tab: MainTab) {
@@ -206,6 +236,54 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedSector = sector) }
     }
 
+    fun setAutoRefreshEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setAutoRefreshEnabled(enabled)
+        }
+    }
+
+    fun setAutoRefreshIntervalSec(seconds: Int) {
+        viewModelScope.launch {
+            preferences.setAutoRefreshIntervalSec(seconds)
+        }
+    }
+
+    private fun restartAutoRefreshLoop() {
+        autoRefreshJob?.cancel()
+        val settings = _uiState.value.settings
+        if (!settings.autoRefreshEnabled || !isForeground) {
+            return
+        }
+        val interval = settings.autoRefreshIntervalSec.coerceAtLeast(15)
+        lastAutoRefreshResetAt = System.currentTimeMillis()
+        autoRefreshJob = viewModelScope.launch {
+            var remaining = interval
+            _uiState.update { it.copy(secondsUntilNextRefresh = remaining) }
+            while (isActive) {
+                delay(1_000L)
+                if (!isForeground || !_uiState.value.settings.autoRefreshEnabled) break
+                val busy = _uiState.value.isScanning || _uiState.value.isDetailLoading
+                if (busy) continue
+                remaining -= 1
+                if (remaining <= 0) {
+                    _uiState.update { it.copy(secondsUntilNextRefresh = 0) }
+                    triggerLiveTickRefresh()
+                    remaining = _uiState.value.settings.autoRefreshIntervalSec.coerceAtLeast(15)
+                }
+                _uiState.update { it.copy(secondsUntilNextRefresh = remaining) }
+            }
+        }
+    }
+
+    private fun triggerLiveTickRefresh() {
+        val activeSymbol = _uiState.value.selectedSymbol
+        if (activeSymbol != null) {
+            loadDetail(activeSymbol, _uiState.value.detailTimeframe, forceRefresh = true)
+        } else {
+            refreshMarket(forceRefresh = true)
+        }
+    }
+
     fun refreshMarket(forceRefresh: Boolean = true) {
         scanJob?.cancel()
         scanJob = viewModelScope.launch {
@@ -229,6 +307,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 forceRefresh = forceRefresh
             )
 
+            val now = System.currentTimeMillis()
             if (results.isEmpty() && _uiState.value.analyses.isEmpty()) {
                 _uiState.update {
                     it.copy(
@@ -243,7 +322,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     state.copy(
                         analyses = merged,
                         isScanning = false,
-                        scanError = null
+                        scanError = null,
+                        lastSyncedMillis = now,
+                        secondsUntilNextRefresh = state.settings.autoRefreshIntervalSec
                     )
                 }
             }
@@ -313,7 +394,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         analyses = updatedMap,
                         detailAnalysis = analysis,
                         isDetailLoading = false,
-                        detailError = null
+                        detailError = null,
+                        lastSyncedMillis = System.currentTimeMillis(),
+                        secondsUntilNextRefresh = state.settings.autoRefreshIntervalSec
                     )
                 }
             }.onFailure { err ->

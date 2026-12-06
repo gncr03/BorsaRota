@@ -79,4 +79,9 @@ object BistFormatters {
         val sdf = SimpleDateFormat("HH:mm", turkishLocale)
         return sdf.format(Date(millis))
     }
+
+    fun formatUpdatedTimeWithSeconds(millis: Long): String {
+        val sdf = SimpleDateFormat("HH:mm:ss", turkishLocale)
+        return sdf.format(Date(millis))
+    }
 }

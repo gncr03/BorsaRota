@@ -65,6 +65,7 @@ import com.example.model.IndicatorReading
 import com.example.model.IndicatorSignal
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
+import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.components.SignalScoreGauge
 import com.example.ui.components.StockTradeChartCard
@@ -85,6 +86,8 @@ fun StockDetailScreen(
     isLoading: Boolean,
     error: String?,
     isFavorite: Boolean,
+    autoRefreshEnabled: Boolean,
+    secondsUntilNextRefresh: Int,
     onBack: () -> Unit,
     onSelectTimeframe: (AnalysisTimeframe) -> Unit,
     onToggleFavorite: () -> Unit,
@@ -206,7 +209,13 @@ fun StockDetailScreen(
         ) {
             // 1. Live Price + Signal Gauge Hero
             item(key = "price_hero") {
-                PriceAndGaugeHero(analysis = data)
+                PriceAndGaugeHero(
+                    analysis = data,
+                    autoRefreshEnabled = autoRefreshEnabled,
+                    isSyncing = isLoading,
+                    secondsUntilNextRefresh = secondsUntilNextRefresh,
+                    onRefresh = onRetry
+                )
             }
 
             // 1b. Money Flow & Trading Volume Strip
@@ -285,7 +294,13 @@ fun StockDetailScreen(
 }
 
 @Composable
-private fun PriceAndGaugeHero(analysis: StockAnalysis) {
+private fun PriceAndGaugeHero(
+    analysis: StockAnalysis,
+    autoRefreshEnabled: Boolean,
+    isSyncing: Boolean,
+    secondsUntilNextRefresh: Int,
+    onRefresh: () -> Unit
+) {
     val marketColors = LocalMarketColors.current
     val isUp = analysis.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
@@ -334,13 +349,16 @@ private fun PriceAndGaugeHero(analysis: StockAnalysis) {
                         color = changeColor
                     )
                 }
-                Text(
-                    text = "Güncelleme ${BistFormatters.formatUpdatedTime(analysis.lastUpdatedMillis)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(7.dp))
+            LiveSyncStatusPill(
+                autoRefreshEnabled = autoRefreshEnabled,
+                isSyncing = isSyncing,
+                secondsUntilNext = secondsUntilNextRefresh,
+                lastSyncedMillis = analysis.lastUpdatedMillis,
+                onClick = onRefresh
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Gün İçi: ${BistFormatters.formatPricePlain(analysis.dayLow)} – ${BistFormatters.formatPricePlain(analysis.dayHigh)} ₺",
                 style = NumericLabelStyle,

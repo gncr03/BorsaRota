@@ -99,6 +99,9 @@ fun ScannerScreen(
                 totalScanned = uiState.analyses.size,
                 riskProfile = uiState.settings.riskProfile,
                 isRefreshing = uiState.isScanning,
+                autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
+                secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
+                lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
         }

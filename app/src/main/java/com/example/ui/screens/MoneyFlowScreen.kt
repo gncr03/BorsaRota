@@ -49,6 +49,7 @@ import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.FlowCategory
+import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.components.SignalBadge
 import com.example.ui.theme.LocalMarketColors
@@ -94,6 +95,9 @@ fun MoneyFlowScreen(
                 outflowCount = uiState.topOutflowStocks.size,
                 volumeLeader = uiState.mostTradedStocks.firstOrNull(),
                 isRefreshing = uiState.isScanning,
+                autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
+                secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
+                lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
         }
@@ -215,6 +219,9 @@ private fun MoneyFlowOverviewCard(
     outflowCount: Int,
     volumeLeader: StockAnalysis?,
     isRefreshing: Boolean,
+    autoRefreshEnabled: Boolean,
+    secondsUntilNextRefresh: Int,
+    lastSyncedMillis: Long?,
     onRefresh: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
@@ -276,7 +283,16 @@ private fun MoneyFlowOverviewCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        LiveSyncStatusPill(
+            autoRefreshEnabled = autoRefreshEnabled,
+            isSyncing = isRefreshing,
+            secondsUntilNext = secondsUntilNextRefresh,
+            lastSyncedMillis = lastSyncedMillis,
+            onClick = onRefresh
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),

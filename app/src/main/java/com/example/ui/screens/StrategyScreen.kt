@@ -17,10 +17,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +46,8 @@ fun StrategyScreen(
     settings: UserSettings,
     onSelectRiskProfile: (RiskProfile) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleAutoRefresh: (Boolean) -> Unit,
+    onSelectAutoRefreshInterval: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -121,6 +126,88 @@ fun StrategyScreen(
                                 text = "Min R/Ö: 1:${profile.minRiskRewardTp1}",
                                 style = NumericLabelStyle,
                                 color = marketColors.bullish
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item(key = "auto_refresh_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Autorenew,
+                            contentDescription = null,
+                            tint = marketColors.bullish,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Otomatik Anlık Güncelleme",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (settings.autoRefreshEnabled) {
+                                    "Her ${settings.autoRefreshIntervalSec} saniyede bir canlı yenilenir"
+                                } else {
+                                    "Yalnızca manuel yenileme aktif"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.autoRefreshEnabled,
+                        onCheckedChange = onToggleAutoRefresh,
+                        modifier = Modifier.testTag("auto_refresh_switch")
+                    )
+                }
+
+                if (settings.autoRefreshEnabled) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(15, 30, 60).forEach { sec ->
+                            val selected = settings.autoRefreshIntervalSec == sec
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectAutoRefreshInterval(sec) },
+                                label = {
+                                    Text(
+                                        text = "$sec sn",
+                                        style = NumericLabelStyle.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("auto_refresh_interval_$sec"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = marketColors.bullishContainer,
+                                    selectedLabelColor = marketColors.bullish
+                                )
                             )
                         }
                     }
