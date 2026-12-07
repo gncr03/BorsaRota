@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.BistRepository
 import com.example.data.BistStockCatalog
 import com.example.data.MarketIntelRepository
+import com.example.data.MicroBotRepository
+import com.example.data.MicroScalpBotEngine
 import com.example.data.TechnicalAnalysisEngine
 import com.example.data.UnifiedAnalysisEngine
 import com.example.data.UpsideOpportunityEngine
@@ -13,6 +15,7 @@ import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
 import com.example.model.AnalysisTimeframe
 import com.example.model.BistSector
+import com.example.model.BotStateSnapshot
 import com.example.model.BreakoutStage
 import com.example.model.CompanyFundamentals
 import com.example.model.DailyVerdict
@@ -20,6 +23,7 @@ import com.example.model.MacroAndNewsSnapshot
 import com.example.model.MarketDepthProfile
 import com.example.model.MarketIndexQuote
 import com.example.model.MasterDecisionReport
+import com.example.model.MicroBotConfig
 import com.example.model.PriceTickDirection
 import com.example.model.RiskProfile
 import com.example.model.SignalAction
@@ -40,9 +44,9 @@ import kotlinx.coroutines.launch
 
 enum class MainTab(val title: String) {
     RADAR("Radar"),
+    ROBOT("Robot"),
     SCANNER("Tarayıcı"),
     FLOW("Akış"),
-    WATCHLIST("Takip"),
     STRATEGY("Strateji")
 }
 
@@ -63,6 +67,7 @@ enum class FlowCategory(val label: String) {
 
 enum class SignalFilter(val label: String) {
     ALL("Tümü"),
+    FAVORITES("Takip Listem"),
     BUY_OPPORTUNITY("Alım Sinyali"),
     IN_BUY_ZONE("Alım Bölgesinde"),
     SELL_WARNING("Satım / Direnç")
@@ -103,6 +108,7 @@ data class BistUiState(
     val activeAlertBanner: UpsideOpportunity? = null,
     val hasNotificationPermission: Boolean = true,
     val lastNotificationStatusMessage: String? = null,
+    val botState: BotStateSnapshot = BotStateSnapshot(),
     val secondsUntilNextRefresh: Int = 15,
     val lastSyncedMillis: Long? = null
 ) {
@@ -117,6 +123,7 @@ data class BistUiState(
                     val matchesSector = selectedSector == BistSector.ALL || stock.sector == selectedSector
                     val matchesSignal = when (selectedSignalFilter) {
                         SignalFilter.ALL -> true
+                        SignalFilter.FAVORITES -> stock.symbol in settings.favoriteSymbols
                         SignalFilter.BUY_OPPORTUNITY ->
                             stock.action == SignalAction.STRONG_BUY || stock.action == SignalAction.BUY
                         SignalFilter.IN_BUY_ZONE -> stock.tradePlan.isCurrentlyInBuyZone
@@ -220,6 +227,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = BistRepository()
     private val intelRepository = MarketIntelRepository()
     private val preferences = UserPreferencesRepository(application.applicationContext)
+    private val botRepository = MicroBotRepository(application.applicationContext)
 
     private val _uiState = MutableStateFlow(BistUiState())
     val uiState: StateFlow<BistUiState> = _uiState.asStateFlow()
@@ -248,6 +256,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             inMemoryCooldowns.putAll(preferences.getAlertCooldowns())
+            val savedBot = botRepository.loadCurrent()
+            _uiState.update { it.copy(botState = savedBot) }
         }
         viewModelScope.launch {
             preferences.settingsFlow.collect { newSettings ->
@@ -263,7 +273,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 UpsideNotificationHelper.syncBackgroundScanner(
                     context = appContext,
-                    enabled = newSettings.upsideAlertsEnabled && hasPerm
+                    enabled = (newSettings.upsideAlertsEnabled || _uiState.value.botState.config.isRunning) && hasPerm
                 )
                 restartAutoRefreshLoop()
                 if (profileChanged) {
@@ -993,6 +1003,100 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 upsideOpportunities = result.opportunities,
                 activeAlertBanner = newBannerOpportunity ?: current.activeAlertBanner
             )
+        }
+        tickMicroBot()
+    }
+
+    fun setMicroBotRunning(running: Boolean) {
+        val current = _uiState.value.botState
+        val updated = current.copy(config = current.config.copy(isRunning = running))
+        _uiState.update { it.copy(botState = updated) }
+        val ctx = getApplication<Application>().applicationContext
+        val hasPerm = UpsideNotificationHelper.hasNotificationPermission(ctx)
+        UpsideNotificationHelper.syncBackgroundScanner(
+            context = ctx,
+            enabled = (running || _uiState.value.settings.upsideAlertsEnabled) && hasPerm
+        )
+        viewModelScope.launch {
+            botRepository.save(updated)
+            if (running) {
+                if (_uiState.value.analyses.isNotEmpty()) {
+                    tickMicroBot()
+                } else {
+                    refreshMarket(forceRefresh = true)
+                }
+            }
+        }
+    }
+
+    fun updateMicroBotConfig(newConfig: MicroBotConfig) {
+        val current = _uiState.value.botState
+        // If no trades/positions exist yet and user adjusts starting capital, sync cash automatically
+        val adjustedCash = if (current.openPositions.isEmpty() && current.closedTrades.isEmpty()) {
+            newConfig.startingCapitalTl
+        } else {
+            current.cashBalanceTl
+        }
+        val updated = current.copy(config = newConfig, cashBalanceTl = adjustedCash)
+        _uiState.update { it.copy(botState = updated) }
+        viewModelScope.launch {
+            botRepository.save(updated)
+            if (newConfig.isRunning && _uiState.value.analyses.isNotEmpty()) {
+                tickMicroBot()
+            }
+        }
+    }
+
+    fun manualCloseBotPosition(positionId: String) {
+        val state = _uiState.value
+        val pos = state.botState.openPositions.firstOrNull { it.id == positionId } ?: return
+        val livePrice = state.analyses[pos.symbol]?.currentPrice
+        val outcome = MicroScalpBotEngine.manualClosePosition(
+            snapshot = state.botState,
+            positionId = positionId,
+            livePriceOverride = livePrice
+        )
+        _uiState.update { it.copy(botState = outcome.snapshot) }
+        viewModelScope.launch {
+            botRepository.save(outcome.snapshot)
+        }
+    }
+
+    fun resetMicroBot() {
+        val reset = MicroScalpBotEngine.resetLedger(_uiState.value.botState.config)
+        _uiState.update { it.copy(botState = reset) }
+        viewModelScope.launch {
+            botRepository.save(reset)
+        }
+    }
+
+    fun runMicroBotNow() {
+        refreshMarket(forceRefresh = true)
+    }
+
+    private fun tickMicroBot() {
+        val state = _uiState.value
+        if (state.analyses.isEmpty()) return
+        val bot = state.botState
+        if (!bot.config.isRunning && bot.openPositions.isEmpty()) return
+
+        val outcome = MicroScalpBotEngine.processLiveTick(
+            snapshot = bot,
+            analyses = state.analyses,
+            masterReports = state.topPickMasterReports,
+            depths = state.topPickDepths,
+            macro = state.macroSnapshot
+        )
+        if (outcome.snapshot != bot) {
+            _uiState.update { it.copy(botState = outcome.snapshot) }
+            val ctx = getApplication<Application>().applicationContext
+            if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
+                outcome.newlyOpened.forEach { UpsideNotificationHelper.notifyBotTradeOpened(ctx, it) }
+                outcome.newlyClosed.forEach { UpsideNotificationHelper.notifyBotTradeClosed(ctx, it) }
+            }
+            viewModelScope.launch {
+                botRepository.save(outcome.snapshot)
+            }
         }
     }
 

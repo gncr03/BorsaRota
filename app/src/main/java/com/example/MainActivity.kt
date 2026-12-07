@@ -22,12 +22,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Radar
-import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
@@ -59,12 +59,12 @@ import com.example.ui.BistUiState
 import com.example.ui.BistViewModel
 import com.example.ui.MainTab
 import com.example.ui.components.LiveOpportunityAlertBanner
+import com.example.ui.screens.MicroBotScreen
 import com.example.ui.screens.MoneyFlowScreen
 import com.example.ui.screens.PreBreakoutRadarScreen
 import com.example.ui.screens.ScannerScreen
 import com.example.ui.screens.StockDetailScreen
 import com.example.ui.screens.StrategyScreen
-import com.example.ui.screens.WatchlistScreen
 import com.example.ui.theme.BistAnalizTheme
 import com.example.ui.theme.LocalMarketColors
 
@@ -342,6 +342,24 @@ private fun MainContentHost(
                     modifier = Modifier.weight(1f)
                 )
 
+                MainTab.ROBOT -> MicroBotScreen(
+                    botState = uiState.botState,
+                    isScanning = uiState.isScanning,
+                    analyzedCount = uiState.analyses.size,
+                    onToggleRunning = { targetRun ->
+                        if (targetRun) {
+                            onRequestPermissionOrToggleAlerts(true)
+                        }
+                        viewModel.setMicroBotRunning(targetRun)
+                    },
+                    onUpdateConfig = viewModel::updateMicroBotConfig,
+                    onManualClosePosition = viewModel::manualCloseBotPosition,
+                    onRunBotNow = viewModel::runMicroBotNow,
+                    onResetBot = viewModel::resetMicroBot,
+                    onOpenStock = viewModel::openStockDetail,
+                    modifier = Modifier.weight(1f)
+                )
+
                 MainTab.SCANNER -> ScannerScreen(
                     uiState = uiState,
                     onSearchChange = viewModel::updateSearchQuery,
@@ -358,14 +376,6 @@ private fun MainContentHost(
                     uiState = uiState,
                     onSelectCategory = viewModel::selectFlowCategory,
                     onOpenStock = viewModel::openStockDetail,
-                    onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
-                    modifier = Modifier.weight(1f)
-                )
-
-                MainTab.WATCHLIST -> WatchlistScreen(
-                    uiState = uiState,
-                    onOpenStock = viewModel::openStockDetail,
-                    onToggleFavorite = viewModel::toggleFavorite,
                     onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
                     modifier = Modifier.weight(1f)
                 )
@@ -391,8 +401,8 @@ private fun MainContentHost(
 
 private fun tabIcon(tab: MainTab, selected: Boolean) = when (tab) {
     MainTab.RADAR -> if (selected) Icons.Filled.Radar else Icons.Outlined.Radar
+    MainTab.ROBOT -> if (selected) Icons.Filled.SmartToy else Icons.Outlined.SmartToy
     MainTab.SCANNER -> if (selected) Icons.Filled.CandlestickChart else Icons.Outlined.CandlestickChart
     MainTab.FLOW -> if (selected) Icons.Filled.SwapVert else Icons.Outlined.SwapVert
-    MainTab.WATCHLIST -> if (selected) Icons.Filled.Star else Icons.Outlined.StarBorder
     MainTab.STRATEGY -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
 }

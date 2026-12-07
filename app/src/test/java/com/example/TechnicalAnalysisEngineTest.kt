@@ -739,6 +739,121 @@ class TechnicalAnalysisEngineTest {
         )
         assertEquals(1, allowedAfterCooldown.size)
     }
+
+    @Test
+    fun microScalpBotEngineSizesSmallCapitalLotsTriggersTrailingProtectAndClosesAtTakeProfit() {
+        val baseTs = 1_700_000_000L
+        val baseCandles = List(80) { i ->
+            val tight = i >= 60
+            val base = when {
+                i in 45..55 -> 111.5 - (i - 45) * 0.4
+                tight -> 103.5 + (i - 60) * 0.09
+                else -> 100.0 + sin(i * 0.45) * 5.0
+            }
+            val spread = if (tight) 0.55 else 2.8
+            val open = base - spread * 0.2
+            val close = base + spread * 0.35
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = open,
+                high = close + spread * 0.35,
+                low = open - spread * 0.35,
+                close = close,
+                volume = if (tight) 8_500_000L + (i - 60) * 250_000L else 4_500_000L
+            )
+        }
+        val last = baseCandles.last()
+        val prev = baseCandles[baseCandles.size - 2]
+        val healthyLast = last.copy(
+            open = prev.close * 1.001,
+            low = prev.close * 0.997,
+            close = prev.close * 1.018,
+            high = prev.close * 1.020,
+            volume = 14_000_000L
+        )
+        val affordableStock = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "GARAN", name = "Garanti BBVA", bistTier = "BIST 30"),
+            candles = baseCandles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+        // Expensive stock (~1200 TL) must be skipped when perTradeBudgetTl = 500 TL
+        val expensiveStock = affordableStock.copy(
+            symbol = "EGEEN",
+            displayName = "Ege Endüstri",
+            currentPrice = 1200.0
+        )
+
+        val config = com.example.model.MicroBotConfig(
+            isRunning = true,
+            startingCapitalTl = 1_000.0,
+            perTradeBudgetTl = 500.0,
+            takeProfitPct = 1.5,
+            stopLossPct = 1.0,
+            maxConcurrentPositions = 1,
+            commissionPct = 0.0,
+            trailingProtectEnabled = true
+        )
+        val initial = com.example.model.BotStateSnapshot(
+            config = config,
+            cashBalanceTl = 1_000.0
+        )
+
+        val t0 = 1_760_000_000_000L
+        val tick1 = com.example.data.MicroScalpBotEngine.processLiveTick(
+            snapshot = initial,
+            analyses = mapOf("GARAN" to affordableStock, "EGEEN" to expensiveStock),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            macro = null,
+            nowMillis = t0
+        )
+
+        assertEquals("Bot must open 1 affordable position", 1, tick1.newlyOpened.size)
+        val opened = tick1.newlyOpened.first()
+        assertEquals("GARAN", opened.symbol)
+        assertTrue("Whole lots >= 1 within 500 TL budget", opened.quantityLots >= 1 && opened.costTl <= 500.0)
+        assertTrue("Target sell strictly above entry by ~1.5%", opened.targetSellPrice > opened.entryPrice * 1.014)
+        assertTrue("Stop loss strictly below entry", opened.stopLossPrice < opened.entryPrice)
+        assertTrue("Midas ticket includes symbol & lot count",
+            com.example.data.MicroScalpBotEngine.formatMidasOrderTicket(opened).contains("${opened.quantityLots} Lot")
+        )
+
+        // Tick 2: Price moves +1.1% (>65% of 1.5% TP) -> trailing protection should lift stop above entry
+        val midPrice = opened.entryPrice * 1.011
+        val tick2 = com.example.data.MicroScalpBotEngine.processLiveTick(
+            snapshot = tick1.snapshot,
+            analyses = mapOf("GARAN" to affordableStock.copy(currentPrice = midPrice)),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            macro = null,
+            nowMillis = t0 + 15_000L
+        )
+        val trailingPos = tick2.snapshot.openPositions.first()
+        assertTrue("Trailing protect must activate above 65% of TP", trailingPos.trailingActivated)
+        assertTrue("Protected stop must sit above entry price", trailingPos.stopLossPrice > trailingPos.entryPrice)
+
+        // Tick 3: Price hits target sell (+1.6%) -> automatic TAKE_PROFIT close & cash credited
+        val tpHitPrice = opened.targetSellPrice + 0.10
+        val tick3 = com.example.data.MicroScalpBotEngine.processLiveTick(
+            snapshot = tick2.snapshot,
+            analyses = mapOf("GARAN" to affordableStock.copy(currentPrice = tpHitPrice)),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            macro = null,
+            nowMillis = t0 + 30_000L
+        )
+        assertEquals("Position must close automatically at TP", 1, tick3.newlyClosed.size)
+        val closed = tick3.newlyClosed.first()
+        assertEquals(com.example.model.BotExitReason.TAKE_PROFIT, closed.exitReason)
+        assertTrue("Closed trade net P&L must be positive", closed.netPnlTl > 0.0)
+        assertTrue("Total equity must exceed starting 1000 TL capital", tick3.snapshot.totalEquityTl > 1_000.0)
+    }
 }
 
 

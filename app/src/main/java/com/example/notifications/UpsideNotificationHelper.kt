@@ -138,6 +138,96 @@ object UpsideNotificationHelper {
         }
     }
 
+    fun notifyBotTradeOpened(context: Context, position: com.example.model.BotPosition): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SYMBOL, position.symbol)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("bot_open_" + position.symbol).hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tr = Locale("tr", "TR")
+        val entryStr = String.format(tr, "%.2f ₺", position.entryPrice)
+        val tpStr = String.format(tr, "%.2f ₺", position.targetSellPrice)
+        val slStr = String.format(tr, "%.2f ₺", position.stopLossPrice)
+        val pctStr = String.format(tr, "+%%%.1f", position.targetProfitPct)
+
+        val title = "Mikro Robot ALIM: ${position.symbol} (${position.quantityLots} Lot)"
+        val body = "Giriş $entryStr • Hedef $tpStr ($pctStr) • Stop $slStr — Midas emri için dokun."
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n${position.entryReason}"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(
+                4000 + (position.symbol.hashCode() and 0x7FFF),
+                notification
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    fun notifyBotTradeClosed(context: Context, record: com.example.model.BotTradeRecord): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SYMBOL, record.symbol)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("bot_close_" + record.symbol).hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tr = Locale("tr", "TR")
+        val sign = if (record.netPnlTl >= 0.0) "+" else ""
+        val pnlStr = "$sign${String.format(tr, "%.2f ₺", record.netPnlTl)}"
+        val pctStr = "$sign${String.format(tr, "%%%.2f", record.netPnlPct)}"
+        val exitStr = String.format(tr, "%.2f ₺", record.exitPrice)
+
+        val title = "Mikro Robot ${record.exitReason.label}: ${record.symbol} ($pctStr)"
+        val body = "Çıkış $exitStr (${record.quantityLots} Lot) • Net $pnlStr — Midas'ta satış/kapanış zamanı."
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(
+                6000 + (record.symbol.hashCode() and 0x7FFF),
+                notification
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     fun syncBackgroundScanner(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             ?: return

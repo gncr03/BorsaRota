@@ -84,6 +84,23 @@ class BistOpportunityScanJobService : JobService() {
                 if (sentSymbols.isNotEmpty()) {
                     prefs.recordNotifiedSymbols(sentSymbols, now)
                 }
+
+                // Also tick the Micro-Scalp Auto-Robot if active in background
+                val botRepo = com.example.data.MicroBotRepository(appContext)
+                val botSnapshot = botRepo.loadCurrent()
+                if (botSnapshot.config.isRunning) {
+                    val outcome = com.example.data.MicroScalpBotEngine.processLiveTick(
+                        snapshot = botSnapshot,
+                        analyses = analyses.associateBy { it.symbol },
+                        masterReports = emptyMap(),
+                        depths = emptyMap(),
+                        macro = macro,
+                        nowMillis = now
+                    )
+                    botRepo.save(outcome.snapshot)
+                    outcome.newlyOpened.forEach { UpsideNotificationHelper.notifyBotTradeOpened(appContext, it) }
+                    outcome.newlyClosed.forEach { UpsideNotificationHelper.notifyBotTradeClosed(appContext, it) }
+                }
             } catch (_: Exception) {
                 // Swallow transient background errors gracefully; JobScheduler will retry on next window
             } finally {
