@@ -389,5 +389,37 @@ data class CompanyFundamentals(
     val updatedAtMillis: Long
 )
 
+enum class StabilityGrade(val label: String) {
+    CONFIRMED_STABLE("İSTİKRARLI TEYİTLİ"),
+    HIGH_CONVICTION("GÜÇLÜ FIRSAT"),
+    EMERGING("GELİŞEN SİNYAL")
+}
+
+data class UpsideOpportunity(
+    val symbol: String,
+    val displayName: String,
+    val sector: BistSector,
+    val currentPrice: Double,
+    val changePercent: Double,
+    val entryLow: Double,
+    val entryHigh: Double,
+    val target1: Double,
+    val target2: Double,
+    val stopLoss: Double,
+    val upsideTp1Pct: Double,
+    val upsideTp2Pct: Double,
+    val riskReward: Double,
+    val masterScore: Int,
+    val stabilityScore: Int,
+    val stabilityGrade: StabilityGrade,
+    val consecutiveConfirmations: Int,
+    val alignedPillarCount: Int,
+    val totalPillarCount: Int,
+    val turnoverTl: Double,
+    val netMoneyFlowTl: Double,
+    val summaryReason: String,
+    val detectedAtMillis: Long
+)
+
 
 

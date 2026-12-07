@@ -1,11 +1,17 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,7 +41,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -45,9 +54,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.notifications.UpsideNotificationHelper
 import com.example.ui.BistUiState
 import com.example.ui.BistViewModel
 import com.example.ui.MainTab
+import com.example.ui.components.LiveOpportunityAlertBanner
 import com.example.ui.screens.MoneyFlowScreen
 import com.example.ui.screens.PreBreakoutRadarScreen
 import com.example.ui.screens.ScannerScreen
@@ -58,18 +69,50 @@ import com.example.ui.theme.BistAnalizTheme
 import com.example.ui.theme.LocalMarketColors
 
 class MainActivity : ComponentActivity() {
+    private var pendingOpenSymbol by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingOpenSymbol = intent?.getStringExtra(UpsideNotificationHelper.EXTRA_OPEN_SYMBOL)
         enableEdgeToEdge()
         setContent {
             val viewModel: BistViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                viewModel.onNotificationPermissionChanged(granted)
+            }
+
+            // Prompt once on Android 13+ if alerts are enabled and permission not yet granted
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !UpsideNotificationHelper.hasNotificationPermission(this@MainActivity)
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+
+            // Deep-link from tapped Android notification straight into stock detail
+            LaunchedEffect(pendingOpenSymbol) {
+                val sym = pendingOpenSymbol
+                if (!sym.isNullOrBlank()) {
+                    viewModel.openStockDetail(sym)
+                    pendingOpenSymbol = null
+                }
+            }
+
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_RESUME -> viewModel.setAppForeground(true)
+                        Lifecycle.Event.ON_RESUME -> {
+                            viewModel.setAppForeground(true)
+                            viewModel.onNotificationPermissionChanged(
+                                UpsideNotificationHelper.hasNotificationPermission(this@MainActivity)
+                            )
+                        }
                         Lifecycle.Event.ON_PAUSE -> viewModel.setAppForeground(false)
                         else -> Unit
                     }
@@ -80,12 +123,40 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val requestPermissionOrAction: (() -> Unit) -> Unit = { onGrantedAction ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !UpsideNotificationHelper.hasNotificationPermission(this@MainActivity)
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    onGrantedAction()
+                }
+            }
+
             BistAnalizTheme(darkTheme = uiState.settings.darkTheme) {
                 BistAnalizApp(
                     uiState = uiState,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onRequestPermissionOrToggleAlerts = { targetEnabled ->
+                        if (targetEnabled) {
+                            requestPermissionOrAction { viewModel.setUpsideAlertsEnabled(true) }
+                        } else {
+                            viewModel.setUpsideAlertsEnabled(false)
+                        }
+                    },
+                    onRequestPermissionOrSendTest = {
+                        requestPermissionOrAction { viewModel.sendTestNotification() }
+                    }
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(UpsideNotificationHelper.EXTRA_OPEN_SYMBOL)?.let { sym ->
+            pendingOpenSymbol = sym
         }
     }
 }
@@ -93,7 +164,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BistAnalizApp(
     uiState: BistUiState,
-    viewModel: BistViewModel
+    viewModel: BistViewModel,
+    onRequestPermissionOrToggleAlerts: (Boolean) -> Unit,
+    onRequestPermissionOrSendTest: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     val isDetailOpen = uiState.selectedSymbol != null
@@ -143,6 +216,8 @@ private fun BistAnalizApp(
                         MainContentHost(
                             uiState = uiState,
                             viewModel = viewModel,
+                            onRequestPermissionOrToggleAlerts = onRequestPermissionOrToggleAlerts,
+                            onRequestPermissionOrSendTest = onRequestPermissionOrSendTest,
                             modifier = Modifier.widthIn(max = 760.dp)
                         )
                     }
@@ -192,6 +267,8 @@ private fun BistAnalizApp(
                 MainContentHost(
                     uiState = uiState,
                     viewModel = viewModel,
+                    onRequestPermissionOrToggleAlerts = onRequestPermissionOrToggleAlerts,
+                    onRequestPermissionOrSendTest = onRequestPermissionOrSendTest,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
@@ -205,82 +282,109 @@ private fun BistAnalizApp(
 private fun MainContentHost(
     uiState: BistUiState,
     viewModel: BistViewModel,
+    onRequestPermissionOrToggleAlerts: (Boolean) -> Unit,
+    onRequestPermissionOrSendTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeSymbol = uiState.selectedSymbol
-    if (activeSymbol != null) {
-        StockDetailScreen(
-            symbol = activeSymbol,
-            analysis = uiState.detailAnalysis,
-            depth = uiState.detailDepth,
-            fundamentals = uiState.detailFundamentals,
-            isFundamentalsLoading = uiState.isFundamentalsLoading,
-            masterReport = uiState.detailMasterReport,
-            priceTickDirection = uiState.detailPriceTickDirection,
-            livePulseCount = uiState.detailLivePulseCount,
-            isDepthLoading = uiState.isDepthLoading,
-            depthError = uiState.detailDepthError,
-            selectedTimeframe = uiState.detailTimeframe,
-            isLoading = uiState.isDetailLoading,
-            error = uiState.detailError,
-            isFavorite = activeSymbol in uiState.settings.favoriteSymbols,
-            autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
-            secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
-            onBack = { viewModel.closeStockDetail() },
-            onSelectTimeframe = { viewModel.changeDetailTimeframe(it) },
-            onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
-            onRetry = { viewModel.retryDetail() },
-            onRefreshDepth = { viewModel.refreshDepthOnly() },
-            modifier = modifier
-        )
-    } else {
-        when (uiState.selectedTab) {
-            MainTab.RADAR -> PreBreakoutRadarScreen(
-                uiState = uiState,
-                onSelectFilter = viewModel::selectRadarFilter,
-                onOpenStock = viewModel::openStockDetail,
-                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
-                onRefreshMacroNews = { viewModel.refreshMacroNews() },
-                onScanAllBist = { viewModel.scanAllBistCatalog() },
-                modifier = modifier
+    Column(modifier = modifier) {
+        val alertBanner = uiState.activeAlertBanner
+        if (alertBanner != null && activeSymbol == null) {
+            LiveOpportunityAlertBanner(
+                opportunity = alertBanner,
+                onOpenStock = { sym ->
+                    viewModel.dismissAlertBanner()
+                    viewModel.openStockDetail(sym)
+                },
+                onDismiss = { viewModel.dismissAlertBanner() }
             )
+        }
 
-            MainTab.SCANNER -> ScannerScreen(
-                uiState = uiState,
-                onSearchChange = viewModel::updateSearchQuery,
-                onSignalFilterChange = viewModel::selectSignalFilter,
-                onSectorChange = viewModel::selectSector,
-                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
-                onScanAllBist = { viewModel.scanAllBistCatalog() },
-                onOpenStock = viewModel::openStockDetail,
-                onToggleFavorite = viewModel::toggleFavorite,
-                modifier = modifier
+        if (activeSymbol != null) {
+            StockDetailScreen(
+                symbol = activeSymbol,
+                analysis = uiState.detailAnalysis,
+                depth = uiState.detailDepth,
+                fundamentals = uiState.detailFundamentals,
+                isFundamentalsLoading = uiState.isFundamentalsLoading,
+                masterReport = uiState.detailMasterReport,
+                priceTickDirection = uiState.detailPriceTickDirection,
+                livePulseCount = uiState.detailLivePulseCount,
+                isDepthLoading = uiState.isDepthLoading,
+                depthError = uiState.detailDepthError,
+                selectedTimeframe = uiState.detailTimeframe,
+                isLoading = uiState.isDetailLoading,
+                error = uiState.detailError,
+                isFavorite = activeSymbol in uiState.settings.favoriteSymbols,
+                autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
+                secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
+                onBack = { viewModel.closeStockDetail() },
+                onSelectTimeframe = { viewModel.changeDetailTimeframe(it) },
+                onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
+                onRetry = { viewModel.retryDetail() },
+                onRefreshDepth = { viewModel.refreshDepthOnly() },
+                modifier = Modifier.weight(1f)
             )
+        } else {
+            when (uiState.selectedTab) {
+                MainTab.RADAR -> PreBreakoutRadarScreen(
+                    uiState = uiState,
+                    onSelectFilter = viewModel::selectRadarFilter,
+                    onOpenStock = viewModel::openStockDetail,
+                    onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                    onRefreshMacroNews = { viewModel.refreshMacroNews() },
+                    onScanAllBist = { viewModel.scanAllBistCatalog() },
+                    onSelectMinUpside = viewModel::setMinUpsideAlertPct,
+                    onNotificationActionClick = {
+                        val shouldEnable = !uiState.hasNotificationPermission || !uiState.settings.upsideAlertsEnabled
+                        onRequestPermissionOrToggleAlerts(shouldEnable)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-            MainTab.FLOW -> MoneyFlowScreen(
-                uiState = uiState,
-                onSelectCategory = viewModel::selectFlowCategory,
-                onOpenStock = viewModel::openStockDetail,
-                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
-                modifier = modifier
-            )
+                MainTab.SCANNER -> ScannerScreen(
+                    uiState = uiState,
+                    onSearchChange = viewModel::updateSearchQuery,
+                    onSignalFilterChange = viewModel::selectSignalFilter,
+                    onSectorChange = viewModel::selectSector,
+                    onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                    onScanAllBist = { viewModel.scanAllBistCatalog() },
+                    onOpenStock = viewModel::openStockDetail,
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    modifier = Modifier.weight(1f)
+                )
 
-            MainTab.WATCHLIST -> WatchlistScreen(
-                uiState = uiState,
-                onOpenStock = viewModel::openStockDetail,
-                onToggleFavorite = viewModel::toggleFavorite,
-                onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
-                modifier = modifier
-            )
+                MainTab.FLOW -> MoneyFlowScreen(
+                    uiState = uiState,
+                    onSelectCategory = viewModel::selectFlowCategory,
+                    onOpenStock = viewModel::openStockDetail,
+                    onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                    modifier = Modifier.weight(1f)
+                )
 
-            MainTab.STRATEGY -> StrategyScreen(
-                settings = uiState.settings,
-                onSelectRiskProfile = viewModel::setRiskProfile,
-                onToggleDarkTheme = viewModel::setDarkTheme,
-                onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
-                onSelectAutoRefreshInterval = viewModel::setAutoRefreshIntervalSec,
-                modifier = modifier
-            )
+                MainTab.WATCHLIST -> WatchlistScreen(
+                    uiState = uiState,
+                    onOpenStock = viewModel::openStockDetail,
+                    onToggleFavorite = viewModel::toggleFavorite,
+                    onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                    modifier = Modifier.weight(1f)
+                )
+
+                MainTab.STRATEGY -> StrategyScreen(
+                    settings = uiState.settings,
+                    hasNotificationPermission = uiState.hasNotificationPermission,
+                    notificationStatusMessage = uiState.lastNotificationStatusMessage,
+                    onSelectRiskProfile = viewModel::setRiskProfile,
+                    onToggleDarkTheme = viewModel::setDarkTheme,
+                    onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
+                    onSelectAutoRefreshInterval = viewModel::setAutoRefreshIntervalSec,
+                    onToggleUpsideAlerts = onRequestPermissionOrToggleAlerts,
+                    onSelectMinUpsideAlertPct = viewModel::setMinUpsideAlertPct,
+                    onToggleStabilityConfirmation = viewModel::setRequireStabilityConfirmation,
+                    onSendTestNotification = onRequestPermissionOrSendTest,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }

@@ -208,20 +208,39 @@ class BistRepository(
     ): CachedChart {
         val key = "$yahooTicker|$range|$interval"
         val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            chartCache[key]?.let { existing ->
-                if (now - existing.fetchedAtMillis <= ttlMillis) {
-                    return existing
-                }
-            }
+        val staleEntry = chartCache[key]
+        if (!forceRefresh && staleEntry != null && now - staleEntry.fetchedAtMillis <= ttlMillis) {
+            return staleEntry
         }
 
-        val response = networkSemaphore.withPermit {
-            try {
-                primaryApi.getChart(yahooTicker, range, interval)
-            } catch (_: Exception) {
-                fallbackApi.getChart(yahooTicker, range, interval)
+        val response = try {
+            networkSemaphore.withPermit {
+                var lastErr: Throwable? = null
+                var fetched: YahooChartResponse? = null
+                val attempts = listOf(
+                    primaryApi to 0L,
+                    fallbackApi to 220L,
+                    primaryApi to 550L
+                )
+                for ((api, backoffMs) in attempts) {
+                    if (backoffMs > 0L) kotlinx.coroutines.delay(backoffMs)
+                    try {
+                        fetched = api.getChart(yahooTicker, range, interval)
+                        break
+                    } catch (err: Throwable) {
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        lastErr = err
+                    }
+                }
+                fetched ?: throw (lastErr ?: IllegalStateException("Piyasa verisine ulaşılamadı."))
             }
+        } catch (err: Throwable) {
+            if (err is kotlinx.coroutines.CancellationException) throw err
+            // Graceful stale-cache fallback (up to 25 minutes old) so live screens remain stable on temporary network blips
+            if (staleEntry != null && now - staleEntry.fetchedAtMillis <= 25 * 60 * 1000L) {
+                return staleEntry
+            }
+            throw err
         }
 
         val errorDesc = response.chart?.error?.description

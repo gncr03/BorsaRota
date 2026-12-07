@@ -611,6 +611,134 @@ class TechnicalAnalysisEngineTest {
             strongReport.masterScore > weakReport.masterScore
         )
     }
+
+    @Test
+    fun upsideOpportunityEngineDetectsStableTwoThreePercentOpportunitiesAndEnforcesCooldown() {
+        val baseTs = 1_700_000_000L
+        // Realistic BIST stock: prior swing high near 112 TL, pulled back & coiled tightly around 103..105 TL
+        // with rising buying volume, leaving clear +4%..+6% structural upside headroom and healthy RSI (<68)
+        val baseCandles = List(80) { i ->
+            val tight = i >= 60
+            val base = when {
+                i in 45..55 -> 111.5 - (i - 45) * 0.4
+                tight -> 103.5 + (i - 60) * 0.09
+                else -> 100.0 + sin(i * 0.45) * 5.0
+            }
+            val spread = if (tight) 0.55 else 2.8
+            val open = base - spread * 0.2
+            val close = base + spread * 0.35
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = open,
+                high = close + spread * 0.35,
+                low = open - spread * 0.35,
+                close = close,
+                volume = if (tight) 8_500_000L + (i - 60) * 250_000L else 4_500_000L
+            )
+        }
+        val last = baseCandles.last()
+        val prev = baseCandles[baseCandles.size - 2]
+
+        // Healthy liquid breakout candidate (+1.8% day, strong buying flow, not overextended)
+        val healthyLast = last.copy(
+            open = prev.close * 1.001,
+            low = prev.close * 0.997,
+            close = prev.close * 1.018,
+            high = prev.close * 1.020,
+            volume = 14_000_000L
+        )
+        val healthyAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "THYAO", isExporter = true, bistTier = "BIST 30"),
+            candles = baseCandles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 0.5,
+            benchmarkDailyChangePct = 0.1
+        )
+
+        // Overextended +8.5% spike must NEVER appear as a stable opportunity
+        val spikedLast = last.copy(
+            open = prev.close * 1.02,
+            low = prev.close * 1.015,
+            close = prev.close * 1.085,
+            high = prev.close * 1.09,
+            volume = 14_000_000L
+        )
+        val spikedAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "SPIKE", bistTier = "BIST 30"),
+            candles = baseCandles.dropLast(1) + spikedLast,
+            livePrice = spikedLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = spikedLast.high,
+            dayLowMeta = spikedLast.low,
+            liveVolumeMeta = spikedLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+
+        val t0 = 1_750_000_000_000L
+        val pass1 = com.example.data.UpsideOpportunityEngine.evaluate(
+            analyses = listOf(healthyAnalysis, spikedAnalysis),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            macro = null,
+            minUpsidePct = 2.0,
+            requireStabilityConfirmation = false,
+            previousHistory = emptyMap(),
+            nowMillis = t0
+        )
+
+        assertTrue(
+            "Overextended +8.5% spike must be excluded from upside opportunities",
+            pass1.opportunities.none { it.symbol == "SPIKE" }
+        )
+        val opp1 = pass1.opportunities.firstOrNull { it.symbol == "THYAO" }
+        assertTrue("Healthy liquid candidate with >=2% target must qualify", opp1 != null)
+        assertTrue("Detected upside must be >= 2.0%", (opp1?.upsideTp1Pct ?: 0.0) >= 2.0)
+        assertEquals(1, opp1?.consecutiveConfirmations)
+
+        // Second consecutive scan confirms stability streak
+        val pass2 = com.example.data.UpsideOpportunityEngine.evaluate(
+            analyses = listOf(healthyAnalysis, spikedAnalysis),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            macro = null,
+            minUpsidePct = 2.0,
+            requireStabilityConfirmation = true,
+            previousHistory = pass1.updatedHistory,
+            nowMillis = t0 + 15_000L
+        )
+        val opp2 = pass2.opportunities.firstOrNull { it.symbol == "THYAO" }
+        assertTrue("Second consecutive scan must keep THYAO qualified", opp2 != null)
+        assertEquals(2, opp2?.consecutiveConfirmations)
+
+        // Cooldown filter: first dispatch allowed, repeat within 10 mins suppressed, after 35 mins allowed again
+        val eligibleNow = com.example.data.UpsideOpportunityEngine.filterNotifyEligible(
+            opportunities = pass2.opportunities,
+            lastNotifiedAtBySymbol = emptyMap(),
+            nowMillis = t0 + 15_000L
+        )
+        assertEquals(1, eligibleNow.size)
+
+        val suppressedSoon = com.example.data.UpsideOpportunityEngine.filterNotifyEligible(
+            opportunities = pass2.opportunities,
+            lastNotifiedAtBySymbol = mapOf("THYAO" to (t0 + 15_000L)),
+            nowMillis = t0 + 10 * 60 * 1000L
+        )
+        assertTrue("Cooldown must suppress repeat alerts within 30 minutes", suppressedSoon.isEmpty())
+
+        val allowedAfterCooldown = com.example.data.UpsideOpportunityEngine.filterNotifyEligible(
+            opportunities = pass2.opportunities,
+            lastNotifiedAtBySymbol = mapOf("THYAO" to (t0 + 15_000L)),
+            nowMillis = t0 + 35 * 60 * 1000L
+        )
+        assertEquals(1, allowedAfterCooldown.size)
+    }
 }
 
 

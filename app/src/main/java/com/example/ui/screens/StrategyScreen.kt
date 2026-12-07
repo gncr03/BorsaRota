@@ -21,7 +21,11 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -44,10 +48,16 @@ import com.example.ui.theme.NumericLabelStyle
 @Composable
 fun StrategyScreen(
     settings: UserSettings,
+    hasNotificationPermission: Boolean,
+    notificationStatusMessage: String?,
     onSelectRiskProfile: (RiskProfile) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleAutoRefresh: (Boolean) -> Unit,
     onSelectAutoRefreshInterval: (Int) -> Unit,
+    onToggleUpsideAlerts: (Boolean) -> Unit,
+    onSelectMinUpsideAlertPct: (Double) -> Unit,
+    onToggleStabilityConfirmation: (Boolean) -> Unit,
+    onSendTestNotification: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -129,6 +139,161 @@ fun StrategyScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        item(key = "upside_alerts_card") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.2.dp, marketColors.bullish.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = null,
+                            tint = marketColors.bullish,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Yükseliş Fırsatı Bildirimleri",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = when {
+                                    !hasNotificationPermission -> "Bildirim için sistem izni bekleniyor"
+                                    settings.upsideAlertsEnabled -> "En az %${settings.minUpsideAlertPct.toInt()}+ kararlı fırsatlarda anında haber verir"
+                                    else -> "Fırsat bildirimleri kapalı"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.upsideAlertsEnabled && hasNotificationPermission,
+                        onCheckedChange = onToggleUpsideAlerts,
+                        modifier = Modifier.testTag("upside_alerts_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Minimum Yükseliş Potansiyeli Eşiği",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(2.0, 3.0, 4.0, 5.0).forEach { pct ->
+                        val selected = kotlin.math.abs(settings.minUpsideAlertPct - pct) < 0.25
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectMinUpsideAlertPct(pct) },
+                            label = {
+                                Text(
+                                    text = "%${pct.toInt()}+",
+                                    style = NumericLabelStyle.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("strategy_upside_pct_${pct.toInt()}"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = marketColors.bullishContainer,
+                                selectedLabelColor = marketColors.bullish
+                            )
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = marketColors.chartGrid)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = marketColors.emaFast,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "İstikrar & Çoklu Teyit Filtresi",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Anlık gürültüyü eler, yalnızca güçlü ve kalıcı sinyalleri bildirir",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.requireStabilityConfirmation,
+                        onCheckedChange = onToggleStabilityConfirmation,
+                        modifier = Modifier.testTag("stability_confirmation_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onSendTestNotification,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("send_test_notification_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = marketColors.bullishContainer,
+                        contentColor = marketColors.bullish
+                    )
+                ) {
+                    Text(
+                        text = if (hasNotificationPermission) {
+                            "Bildirim Testi Gönder"
+                        } else {
+                            "Bildirim İzni Ver & Test Et"
+                        },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                if (!notificationStatusMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = notificationStatusMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = marketColors.bullish
+                    )
                 }
             }
         }

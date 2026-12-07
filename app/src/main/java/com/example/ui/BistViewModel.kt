@@ -8,6 +8,7 @@ import com.example.data.BistStockCatalog
 import com.example.data.MarketIntelRepository
 import com.example.data.TechnicalAnalysisEngine
 import com.example.data.UnifiedAnalysisEngine
+import com.example.data.UpsideOpportunityEngine
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
 import com.example.model.AnalysisTimeframe
@@ -23,6 +24,8 @@ import com.example.model.PriceTickDirection
 import com.example.model.RiskProfile
 import com.example.model.SignalAction
 import com.example.model.StockAnalysis
+import com.example.model.UpsideOpportunity
+import com.example.notifications.UpsideNotificationHelper
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -96,6 +99,10 @@ data class BistUiState(
     val isMacroLoading: Boolean = false,
     val isFullCatalogScanning: Boolean = false,
     val catalogTotalCount: Int = BistStockCatalog.allStocks.size,
+    val upsideOpportunities: List<UpsideOpportunity> = emptyList(),
+    val activeAlertBanner: UpsideOpportunity? = null,
+    val hasNotificationPermission: Boolean = true,
+    val lastNotificationStatusMessage: String? = null,
     val secondsUntilNextRefresh: Int = 15,
     val lastSyncedMillis: Long? = null
 ) {
@@ -230,21 +237,39 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAppliedProfile: RiskProfile? = null
     private var isForeground: Boolean = true
     private var lastAutoRefreshResetAt: Long = 0L
+    private var stabilityHistory: Map<String, UpsideOpportunityEngine.StabilityState> = emptyMap()
+    private val inMemoryCooldowns = mutableMapOf<String, Long>()
 
     init {
+        val appContext = application.applicationContext
+        UpsideNotificationHelper.ensureChannel(appContext)
+        _uiState.update {
+            it.copy(hasNotificationPermission = UpsideNotificationHelper.hasNotificationPermission(appContext))
+        }
+        viewModelScope.launch {
+            inMemoryCooldowns.putAll(preferences.getAlertCooldowns())
+        }
         viewModelScope.launch {
             preferences.settingsFlow.collect { newSettings ->
                 val profileChanged = lastAppliedProfile != null && lastAppliedProfile != newSettings.riskProfile
                 lastAppliedProfile = newSettings.riskProfile
+                val hasPerm = UpsideNotificationHelper.hasNotificationPermission(appContext)
                 _uiState.update {
                     it.copy(
                         settings = newSettings,
+                        hasNotificationPermission = hasPerm,
                         secondsUntilNextRefresh = newSettings.autoRefreshIntervalSec
                     )
                 }
+                UpsideNotificationHelper.syncBackgroundScanner(
+                    context = appContext,
+                    enabled = newSettings.upsideAlertsEnabled && hasPerm
+                )
                 restartAutoRefreshLoop()
                 if (profileChanged) {
                     reanalyzeForNewProfile(newSettings.riskProfile)
+                } else if (_uiState.value.analyses.isNotEmpty()) {
+                    evaluateUpsideOpportunities(triggerNotifications = false)
                 }
             }
         }
@@ -419,6 +444,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         secondsUntilNextRefresh = activeRefreshIntervalSec()
                     )
                 }
+                evaluateUpsideOpportunities(triggerNotifications = true)
                 enrichTopPicksWithLiveDepth(forceRefresh = forceRefresh)
             }
         }
@@ -451,6 +477,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             _uiState.update { it.copy(isFullCatalogScanning = false) }
+            evaluateUpsideOpportunities(triggerNotifications = true)
             enrichTopPicksWithLiveDepth(forceRefresh = false)
         }
     }
@@ -545,6 +572,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     lastSyncedMillis = now
                 )
             }
+            evaluateUpsideOpportunities(triggerNotifications = true)
         }
     }
 
@@ -842,6 +870,132 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setUpsideAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setUpsideAlertsEnabled(enabled)
+            val ctx = getApplication<Application>().applicationContext
+            val hasPerm = UpsideNotificationHelper.hasNotificationPermission(ctx)
+            UpsideNotificationHelper.syncBackgroundScanner(ctx, enabled && hasPerm)
+        }
+    }
+
+    fun setMinUpsideAlertPct(pct: Double) {
+        viewModelScope.launch {
+            preferences.setMinUpsideAlertPct(pct)
+        }
+    }
+
+    fun setRequireStabilityConfirmation(enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.setRequireStabilityConfirmation(enabled)
+        }
+    }
+
+    fun onNotificationPermissionChanged(granted: Boolean) {
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update {
+            it.copy(
+                hasNotificationPermission = granted,
+                lastNotificationStatusMessage = if (granted) {
+                    "Bildirim izni verildi — en az %${it.settings.minUpsideAlertPct.toInt()}+ fırsatlar anında bildirilecek."
+                } else {
+                    "Bildirim izni reddedildi. Sistem ayarlarından açabilirsiniz."
+                }
+            )
+        }
+        UpsideNotificationHelper.syncBackgroundScanner(
+            context = ctx,
+            enabled = granted && _uiState.value.settings.upsideAlertsEnabled
+        )
+        if (granted) {
+            evaluateUpsideOpportunities(triggerNotifications = true)
+        }
+    }
+
+    fun sendTestNotification() {
+        val ctx = getApplication<Application>().applicationContext
+        val topOpp = _uiState.value.upsideOpportunities.firstOrNull()
+        val sent = if (topOpp != null) {
+            UpsideNotificationHelper.notifyOpportunity(ctx, topOpp)
+        } else {
+            UpsideNotificationHelper.sendTestNotification(
+                context = ctx,
+                minUpsidePct = _uiState.value.settings.minUpsideAlertPct,
+                sampleSymbol = _uiState.value.topDailyPicks.firstOrNull()?.symbol
+            )
+        }
+        _uiState.update {
+            it.copy(
+                lastNotificationStatusMessage = if (sent) {
+                    if (topOpp != null) {
+                        "${topOpp.symbol} için canlı fırsat bildirimi gönderildi."
+                    } else {
+                        "Test bildirimi gönderildi."
+                    }
+                } else {
+                    "Bildirim gönderilemedi — lütfen bildirim iznini onaylayın."
+                }
+            )
+        }
+    }
+
+    fun dismissAlertBanner() {
+        _uiState.update { it.copy(activeAlertBanner = null) }
+    }
+
+    private fun evaluateUpsideOpportunities(triggerNotifications: Boolean) {
+        val state = _uiState.value
+        if (state.analyses.isEmpty()) return
+
+        val fundamentalsMap = state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap()
+        val now = System.currentTimeMillis()
+        val result = UpsideOpportunityEngine.evaluate(
+            analyses = state.analyses.values,
+            masterReports = state.topPickMasterReports,
+            depths = state.topPickDepths,
+            fundamentalsBySymbol = fundamentalsMap,
+            macro = state.macroSnapshot,
+            minUpsidePct = state.settings.minUpsideAlertPct,
+            requireStabilityConfirmation = state.settings.requireStabilityConfirmation,
+            previousHistory = stabilityHistory,
+            nowMillis = now
+        )
+        stabilityHistory = result.updatedHistory
+
+        var newBannerOpportunity: UpsideOpportunity? = null
+        if (triggerNotifications && state.settings.upsideAlertsEnabled && result.opportunities.isNotEmpty()) {
+            val eligible = UpsideOpportunityEngine.filterNotifyEligible(
+                opportunities = result.opportunities,
+                lastNotifiedAtBySymbol = inMemoryCooldowns,
+                nowMillis = now,
+                cooldownMillis = 30 * 60 * 1000L,
+                maxBatch = 2
+            )
+            if (eligible.isNotEmpty()) {
+                val ctx = getApplication<Application>().applicationContext
+                val sentSymbols = mutableListOf<String>()
+                for (opp in eligible) {
+                    inMemoryCooldowns[opp.symbol] = now
+                    sentSymbols += opp.symbol
+                    if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
+                        UpsideNotificationHelper.notifyOpportunity(ctx, opp)
+                    }
+                }
+                newBannerOpportunity = eligible.first()
+                viewModelScope.launch {
+                    preferences.recordNotifiedSymbols(sentSymbols, now)
+                }
+            }
+        }
+
+        _uiState.update { current ->
+            current.copy(
+                upsideOpportunities = result.opportunities,
+                activeAlertBanner = newBannerOpportunity ?: current.activeAlertBanner
+            )
+        }
+    }
+
     private fun reanalyzeForNewProfile(profile: RiskProfile) {
         val loadedSymbols = _uiState.value.analyses.keys.toList()
         if (loadedSymbols.isNotEmpty()) {
@@ -858,6 +1012,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         updated.forEach { map[it.symbol] = it }
                         state.copy(analyses = map)
                     }
+                    evaluateUpsideOpportunities(triggerNotifications = false)
                 }
             }
         }

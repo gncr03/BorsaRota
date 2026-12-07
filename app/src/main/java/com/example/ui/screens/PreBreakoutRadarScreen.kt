@@ -70,6 +70,7 @@ import com.example.ui.RadarFilter
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MacroNewsPulseCard
 import com.example.ui.components.MarketErrorCard
+import com.example.ui.components.UpsideOpportunitiesCard
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
 import com.example.ui.theme.NumericLabelStyle
@@ -84,6 +85,8 @@ fun PreBreakoutRadarScreen(
     onRefresh: () -> Unit,
     onRefreshMacroNews: () -> Unit,
     onScanAllBist: () -> Unit,
+    onSelectMinUpside: (Double) -> Unit,
+    onNotificationActionClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -117,6 +120,20 @@ fun PreBreakoutRadarScreen(
                 lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
+        }
+
+        if (uiState.analyses.isNotEmpty()) {
+            item(key = "upside_opportunities_section") {
+                UpsideOpportunitiesCard(
+                    opportunities = uiState.upsideOpportunities,
+                    minUpsidePct = uiState.settings.minUpsideAlertPct,
+                    alertsEnabled = uiState.settings.upsideAlertsEnabled,
+                    hasNotificationPermission = uiState.hasNotificationPermission,
+                    onSelectMinUpside = onSelectMinUpside,
+                    onNotificationActionClick = onNotificationActionClick,
+                    onOpenStock = onOpenStock
+                )
+            }
         }
 
         if (uiState.topDailyPicks.isNotEmpty()) {
