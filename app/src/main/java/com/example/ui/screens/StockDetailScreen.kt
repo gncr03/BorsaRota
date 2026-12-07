@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AnalysisTimeframe
+import com.example.model.CompanyFundamentals
 import com.example.model.IndicatorReading
 import com.example.model.IndicatorSignal
 import com.example.model.MarketDepthProfile
@@ -74,6 +75,7 @@ import com.example.model.MasterDecisionReport
 import com.example.model.PriceTickDirection
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
+import com.example.ui.components.CompanyAndNewsIntelCard
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketDepthCard
 import com.example.ui.components.MarketErrorCard
@@ -96,6 +98,8 @@ fun StockDetailScreen(
     symbol: String,
     analysis: StockAnalysis?,
     depth: MarketDepthProfile?,
+    fundamentals: CompanyFundamentals?,
+    isFundamentalsLoading: Boolean,
     masterReport: MasterDecisionReport?,
     priceTickDirection: PriceTickDirection,
     livePulseCount: Int,
@@ -226,8 +230,8 @@ fun StockDetailScreen(
         val scope = rememberCoroutineScope()
         val hasMaster = masterReport != null
         val depthItemIdx = if (hasMaster) 4 else 3
-        val chartItemIdx = if (hasMaster) 9 else 8
-        val calcItemIdx = if (hasMaster) 11 else 10
+        val chartItemIdx = if (hasMaster) 10 else 9
+        val calcItemIdx = if (hasMaster) 12 else 11
 
         LazyColumn(
             state = listState,
@@ -313,6 +317,15 @@ fun StockDetailScreen(
                     isLoading = isDepthLoading,
                     error = depthError,
                     onRefresh = onRefreshDepth
+                )
+            }
+
+            // 5. Company Fundamentals, 52W Range & Live Company News
+            item(key = "company_intel_card") {
+                CompanyAndNewsIntelCard(
+                    symbol = data.symbol,
+                    fundamentals = fundamentals,
+                    isLoading = isFundamentalsLoading
                 )
             }
 

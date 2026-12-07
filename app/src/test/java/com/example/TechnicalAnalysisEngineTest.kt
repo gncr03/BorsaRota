@@ -410,7 +410,7 @@ class TechnicalAnalysisEngineTest {
         val bearishReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, bearishDepth)
 
         assertTrue("Depth included flag true", bullishReport.depthIncluded)
-        assertEquals(5, bullishReport.pillars.size)
+        assertEquals(7, bullishReport.pillars.size)
         assertTrue("Master score in 5..98", bullishReport.masterScore in 5..98)
         assertTrue("Refined stop < entryLow", bullishReport.refinedStopLoss < bullishReport.refinedEntryLow)
         assertTrue("Refined entryLow < entryHigh", bullishReport.refinedEntryLow < bullishReport.refinedEntryHigh)
@@ -421,6 +421,195 @@ class TechnicalAnalysisEngineTest {
             bullishReport.masterScore > bearishReport.masterScore
         )
         assertTrue("Action briefing non-empty", bullishReport.actionBriefing.isNotBlank())
+    }
+
+    @Test
+    fun bistCatalogContainsOver120UniqueStocksAcrossAllSectors() {
+        val all = com.example.data.BistStockCatalog.allStocks
+        assertTrue("Catalog should contain at least 120 BIST stocks", all.size >= 120)
+        assertEquals(
+            "All BIST symbols must be unique",
+            all.size,
+            all.map { it.symbol }.toSet().size
+        )
+        val coveredSectors = all.map { it.sector }.toSet()
+        assertEquals(
+            "All non-ALL BistSector enum entries must be represented",
+            BistSector.entries.filter { it != BistSector.ALL }.toSet(),
+            coveredSectors
+        )
+    }
+
+    @Test
+    fun marketNewsEngineParsesRssAndDistinguishesPositiveVsNegativeSentiment() {
+        val sampleRss = """
+            <rss version="2.0"><channel>
+                <item>
+                    <title><![CDATA[THYAO rekor kâr ve temettü açıkladı - Ekonomi Gazetesi]]></title>
+                    <link>https://example.com/1</link>
+                    <pubDate>Mon, 07 Dec 2026 08:30:00 GMT</pubDate>
+                    <source>Ekonomi Gazetesi</source>
+                </item>
+                <item>
+                    <title><![CDATA[Şirkete idari para cezası ve net zarar baskısı - Piyasa]]></title>
+                    <link>https://example.com/2</link>
+                    <pubDate>Mon, 07 Dec 2026 09:00:00 GMT</pubDate>
+                    <source>Piyasa</source>
+                </item>
+                <item>
+                    <title><![CDATA[Borsa İstanbul haftalık bülteni yayımlandı - BIST]]></title>
+                    <link>https://example.com/3</link>
+                    <pubDate>Mon, 07 Dec 2026 09:15:00 GMT</pubDate>
+                    <source>BIST</source>
+                </item>
+            </channel></rss>
+        """.trimIndent()
+
+        val parsed = com.example.data.MarketNewsEngine.parseRssFeed(
+            xml = sampleRss,
+            scope = com.example.model.NewsScope.TURKEY
+        )
+        assertEquals(3, parsed.size)
+        assertEquals("THYAO rekor kâr ve temettü açıkladı", parsed[0].title)
+        assertEquals(com.example.model.NewsSentiment.POSITIVE, parsed[0].sentiment)
+        assertEquals(com.example.model.NewsSentiment.NEGATIVE, parsed[1].sentiment)
+        assertEquals(com.example.model.NewsSentiment.NEUTRAL, parsed[2].sentiment)
+    }
+
+    @Test
+    fun unifiedAnalysisEngineIntegratesAllSevenLayersWithCompanyAndMacroNews() {
+        val candles = buildTrendCandles(startPrice = 200.0, driftPerBar = 0.08)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val healthyLast = last.copy(
+            open = prev.close * 1.002,
+            low = prev.close * 0.998,
+            close = prev.close * 1.018,
+            high = prev.close * 1.020,
+            volume = 10_000_000L
+        )
+        val analysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(isExporter = true, bistTier = "BIST 30"),
+            candles = candles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 0.8,
+            benchmarkDailyChangePct = 0.2
+        )
+
+        val baseTs = 1_710_000_000L
+        val intraday = List(25) { i ->
+            val p = analysis.currentPrice - 1.5 + i * 0.08
+            Candle(baseTs + i * 60L, p - 0.12, p + 0.18, p - 0.15, p + 0.14, 70_000L)
+        }
+        val depth = com.example.data.MarketDepthEngine.buildDepth(
+            symbol = "THYAO",
+            intradayCandles = intraday,
+            livePrice = analysis.currentPrice,
+            resolution = com.example.model.DepthSourceResolution.INTRADAY_1M
+        )
+
+        val posNews = listOf(
+            com.example.model.MarketNewsItem(
+                title = "BIST'te yabancı girişi ve büyüme beklentisi güçlendi",
+                source = "Bloomberg HT",
+                publishedLabel = "07 Dec 09:00",
+                link = "",
+                scope = com.example.model.NewsScope.TURKEY,
+                sentiment = com.example.model.NewsSentiment.POSITIVE,
+                matchedKeywords = listOf("yabancı giriş", "büyüme")
+            )
+        )
+        val negNews = listOf(
+            com.example.model.MarketNewsItem(
+                title = "Küresel resesyon ve savaş gerilimi borsalarda satış baskısı yarattı",
+                source = "Reuters",
+                publishedLabel = "07 Dec 09:00",
+                link = "",
+                scope = com.example.model.NewsScope.GLOBAL,
+                sentiment = com.example.model.NewsSentiment.NEGATIVE,
+                matchedKeywords = listOf("resesyon", "savaş", "satış baskı")
+            )
+        )
+
+        val bullishMacro = com.example.data.MarketNewsEngine.evaluateMacroSnapshot(
+            usdTry = com.example.model.MacroQuote("USDTRY=X", "Dolar/TL", 36.2, 0.2, "TL"),
+            eurTry = com.example.model.MacroQuote("EURTRY=X", "Euro/TL", 39.1, 0.1, "TL"),
+            goldOz = com.example.model.MacroQuote("GC=F", "Ons Altın", 2680.0, 0.5, "$"),
+            brentOil = com.example.model.MacroQuote("BZ=F", "Brent Petrol", 71.0, -2.5, "$"),
+            sp500 = com.example.model.MacroQuote("^GSPC", "S&P 500", 6100.0, 0.9, ""),
+            vix = com.example.model.MacroQuote("^VIX", "VIX", 14.2, -4.0, ""),
+            turkeyNews = posNews,
+            globalNews = posNews
+        )
+        val bearishMacro = com.example.data.MarketNewsEngine.evaluateMacroSnapshot(
+            usdTry = com.example.model.MacroQuote("USDTRY=X", "Dolar/TL", 37.5, 1.8, "TL"),
+            eurTry = com.example.model.MacroQuote("EURTRY=X", "Euro/TL", 40.5, 1.5, "TL"),
+            goldOz = com.example.model.MacroQuote("GC=F", "Ons Altın", 2650.0, -0.5, "$"),
+            brentOil = com.example.model.MacroQuote("BZ=F", "Brent Petrol", 86.0, 3.8, "$"),
+            sp500 = com.example.model.MacroQuote("^GSPC", "S&P 500", 5850.0, -1.6, ""),
+            vix = com.example.model.MacroQuote("^VIX", "VIX", 28.5, 14.0, ""),
+            turkeyNews = negNews,
+            globalNews = negNews
+        )
+
+        val strongFundamentals = com.example.data.MarketNewsEngine.evaluateCompanyFundamentals(
+            stockInfo = testStock.copy(isExporter = true, bistTier = "BIST 30"),
+            currentPrice = analysis.currentPrice,
+            fiftyTwoWeekHigh = analysis.currentPrice * 1.35,
+            fiftyTwoWeekLow = analysis.currentPrice * 0.72,
+            trailingPe = 7.4,
+            priceToBook = 1.15,
+            marketCapTl = 420_000_000_000.0,
+            dividendYieldPct = 3.2,
+            profitMarginPct = 18.0,
+            returnOnEquityPct = 31.0,
+            analystTargetPrice = analysis.currentPrice * 1.32,
+            companyNews = posNews,
+            macro = bullishMacro
+        )
+        val weakFundamentals = com.example.data.MarketNewsEngine.evaluateCompanyFundamentals(
+            stockInfo = testStock.copy(isExporter = false, bistTier = "Ana Pazar"),
+            currentPrice = analysis.currentPrice,
+            fiftyTwoWeekHigh = analysis.currentPrice * 1.02,
+            fiftyTwoWeekLow = analysis.currentPrice * 0.45,
+            trailingPe = -10.0,
+            priceToBook = 8.2,
+            marketCapTl = 12_000_000_000.0,
+            dividendYieldPct = null,
+            profitMarginPct = -4.0,
+            returnOnEquityPct = 1.0,
+            analystTargetPrice = analysis.currentPrice * 0.85,
+            companyNews = negNews,
+            macro = bearishMacro
+        )
+
+        val strongReport = com.example.data.UnifiedAnalysisEngine.synthesize(
+            analysis = analysis,
+            depth = depth,
+            fundamentals = strongFundamentals,
+            macro = bullishMacro
+        )
+        val weakReport = com.example.data.UnifiedAnalysisEngine.synthesize(
+            analysis = analysis,
+            depth = depth,
+            fundamentals = weakFundamentals,
+            macro = bearishMacro
+        )
+
+        assertEquals(7, strongReport.activeLayerCount)
+        assertEquals(7, strongReport.totalLayerCount)
+        assertTrue("Fundamental layer active", strongReport.fundamentalIncluded)
+        assertTrue("Macro/News layer active", strongReport.macroNewsIncluded)
+        assertTrue(
+            "Strong company fundamentals + bullish macro must outscore weak fundamentals + bearish macro",
+            strongReport.masterScore > weakReport.masterScore
+        )
     }
 }
 

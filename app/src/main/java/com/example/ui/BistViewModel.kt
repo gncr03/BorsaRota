@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.BistRepository
 import com.example.data.BistStockCatalog
+import com.example.data.MarketIntelRepository
 import com.example.data.TechnicalAnalysisEngine
 import com.example.data.UnifiedAnalysisEngine
 import com.example.data.UserPreferencesRepository
@@ -12,7 +13,9 @@ import com.example.data.UserSettings
 import com.example.model.AnalysisTimeframe
 import com.example.model.BistSector
 import com.example.model.BreakoutStage
+import com.example.model.CompanyFundamentals
 import com.example.model.DailyVerdict
+import com.example.model.MacroAndNewsSnapshot
 import com.example.model.MarketDepthProfile
 import com.example.model.MarketIndexQuote
 import com.example.model.MasterDecisionReport
@@ -83,10 +86,16 @@ data class BistUiState(
     val isDepthLoading: Boolean = false,
     val detailDepthError: String? = null,
     val detailMasterReport: MasterDecisionReport? = null,
+    val detailFundamentals: CompanyFundamentals? = null,
+    val isFundamentalsLoading: Boolean = false,
     val detailPriceTickDirection: PriceTickDirection = PriceTickDirection.UNCHANGED,
     val detailLivePulseCount: Int = 0,
     val topPickDepths: Map<String, MarketDepthProfile> = emptyMap(),
     val topPickMasterReports: Map<String, MasterDecisionReport> = emptyMap(),
+    val macroSnapshot: MacroAndNewsSnapshot? = null,
+    val isMacroLoading: Boolean = false,
+    val isFullCatalogScanning: Boolean = false,
+    val catalogTotalCount: Int = BistStockCatalog.allStocks.size,
     val secondsUntilNextRefresh: Int = 15,
     val lastSyncedMillis: Long? = null
 ) {
@@ -202,14 +211,18 @@ data class BistUiState(
 class BistViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BistRepository()
+    private val intelRepository = MarketIntelRepository()
     private val preferences = UserPreferencesRepository(application.applicationContext)
 
     private val _uiState = MutableStateFlow(BistUiState())
     val uiState: StateFlow<BistUiState> = _uiState.asStateFlow()
 
     private var scanJob: Job? = null
+    private var fullScanJob: Job? = null
+    private var macroJob: Job? = null
     private var detailJob: Job? = null
     private var depthJob: Job? = null
+    private var fundamentalsJob: Job? = null
     private var topPickDepthJob: Job? = null
     private var autoRefreshJob: Job? = null
     private var detailTickCounter: Int = 0
@@ -354,7 +367,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isScanning = true, scanError = null) }
             val profile = _uiState.value.settings.riskProfile
 
-            // Fetch BIST 100 benchmark first so every stock gets live 20-day Relative Strength (Alpha)
+            // Fetch BIST 100 benchmark & Turkey/World macro+news in parallel
+            loadMacroAndNews(forceRefresh = forceRefresh)
             repository.fetchBist100Index(forceRefresh).onSuccess { quote ->
                 _uiState.update { it.copy(bist100 = quote) }
             }
@@ -362,6 +376,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             val symbolsToFetch = linkedSetOf<String>().apply {
                 addAll(_uiState.value.settings.favoriteSymbols)
                 addAll(BistStockCatalog.initialScanBatch)
+                // Preserve any extra symbols already loaded by full catalog scan
+                addAll(_uiState.value.analyses.keys.take(40))
             }
 
             val results = repository.analyzeBatch(
@@ -387,7 +403,11 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     merged.values.forEach { st ->
                         val cachedDepth = state.topPickDepths[st.symbol]
                         if (cachedDepth != null) {
-                            initialReports[st.symbol] = UnifiedAnalysisEngine.synthesize(st, cachedDepth)
+                            initialReports[st.symbol] = UnifiedAnalysisEngine.synthesize(
+                                analysis = st,
+                                depth = cachedDepth,
+                                macro = state.macroSnapshot
+                            )
                         }
                     }
                     state.copy(
@@ -401,6 +421,76 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 enrichTopPicksWithLiveDepth(forceRefresh = forceRefresh)
             }
+        }
+    }
+
+    fun scanAllBistCatalog() {
+        if (_uiState.value.isFullCatalogScanning) return
+        fullScanJob?.cancel()
+        fullScanJob = viewModelScope.launch {
+            _uiState.update { it.copy(isFullCatalogScanning = true) }
+            val profile = _uiState.value.settings.riskProfile
+            val missingSymbols = BistStockCatalog.allSymbols.filter { it !in _uiState.value.analyses }
+            val batches = missingSymbols.chunked(18)
+            for (batch in batches) {
+                val results = repository.analyzeBatch(
+                    symbols = batch,
+                    timeframe = AnalysisTimeframe.SWING,
+                    riskProfile = profile,
+                    forceRefresh = false
+                )
+                if (results.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val merged = state.analyses.toMutableMap()
+                        results.forEach { merged[it.symbol] = it }
+                        state.copy(
+                            analyses = merged,
+                            lastSyncedMillis = System.currentTimeMillis()
+                        )
+                    }
+                }
+            }
+            _uiState.update { it.copy(isFullCatalogScanning = false) }
+            enrichTopPicksWithLiveDepth(forceRefresh = false)
+        }
+    }
+
+    fun refreshMacroNews() {
+        loadMacroAndNews(forceRefresh = true)
+    }
+
+    private fun loadMacroAndNews(forceRefresh: Boolean) {
+        macroJob?.cancel()
+        macroJob = viewModelScope.launch {
+            _uiState.update { it.copy(isMacroLoading = true) }
+            intelRepository.fetchMacroAndNews(forceRefresh)
+                .onSuccess { snapshot ->
+                    _uiState.update { state ->
+                        val refreshedDetailMaster = state.detailAnalysis?.let { da ->
+                            UnifiedAnalysisEngine.synthesize(
+                                analysis = da,
+                                depth = state.detailDepth,
+                                fundamentals = state.detailFundamentals,
+                                macro = snapshot
+                            )
+                        }
+                        val refreshedTopReports = state.topPickMasterReports.toMutableMap()
+                        state.topPickDepths.forEach { (sym, dp) ->
+                            state.analyses[sym]?.let { st ->
+                                refreshedTopReports[sym] = UnifiedAnalysisEngine.synthesize(st, dp, null, snapshot)
+                            }
+                        }
+                        state.copy(
+                            macroSnapshot = snapshot,
+                            isMacroLoading = false,
+                            detailMasterReport = refreshedDetailMaster ?: state.detailMasterReport,
+                            topPickMasterReports = refreshedTopReports
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(isMacroLoading = false) }
+                }
         }
     }
 
@@ -439,7 +529,12 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         if (existing != null) {
                             val patched = patchAnalysisWithLiveTick(existing, live)
                             updatedAnalyses[sym] = patched
-                            updatedReports[sym] = UnifiedAnalysisEngine.synthesize(patched, live.depth)
+                            updatedReports[sym] = UnifiedAnalysisEngine.synthesize(
+                                analysis = patched,
+                                depth = live.depth,
+                                fundamentals = null,
+                                macro = state.macroSnapshot
+                            )
                         }
                     }
                 }
@@ -459,7 +554,10 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val existingSwing = _uiState.value.analyses[clean]
         val existingDepth = _uiState.value.topPickDepths[clean]
             ?: _uiState.value.detailDepth?.takeIf { it.symbol == clean }
-        val initialMaster = existingSwing?.let { UnifiedAnalysisEngine.synthesize(it, existingDepth) }
+        val macro = _uiState.value.macroSnapshot
+        val initialMaster = existingSwing?.let {
+            UnifiedAnalysisEngine.synthesize(it, existingDepth, null, macro)
+        }
         detailTickCounter = 0
         _uiState.update {
             it.copy(
@@ -469,6 +567,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 detailError = null,
                 detailDepth = existingDepth,
                 detailDepthError = null,
+                detailFundamentals = if (it.detailFundamentals?.symbol == clean) it.detailFundamentals else null,
                 detailMasterReport = initialMaster,
                 detailPriceTickDirection = PriceTickDirection.UNCHANGED,
                 secondsUntilNextRefresh = minOf(it.settings.autoRefreshIntervalSec, 5)
@@ -477,11 +576,13 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         restartAutoRefreshLoop()
         loadDetail(clean, AnalysisTimeframe.SWING, forceRefresh = existingSwing == null, silent = false)
         loadMarketDepth(clean, forceRefresh = true, silent = existingDepth != null)
+        loadCompanyFundamentals(clean, existingSwing?.currentPrice ?: 0.0, forceRefresh = false)
     }
 
     fun closeStockDetail() {
         detailJob?.cancel()
         depthJob?.cancel()
+        fundamentalsJob?.cancel()
         detailTickCounter = 0
         _uiState.update {
             it.copy(
@@ -492,6 +593,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 detailDepth = null,
                 isDepthLoading = false,
                 detailDepthError = null,
+                detailFundamentals = null,
+                isFundamentalsLoading = false,
                 detailMasterReport = null,
                 detailPriceTickDirection = PriceTickDirection.UNCHANGED
             )
@@ -509,11 +612,49 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val symbol = _uiState.value.selectedSymbol ?: return
         loadDetail(symbol, _uiState.value.detailTimeframe, forceRefresh = true, silent = false)
         loadMarketDepth(symbol, forceRefresh = true, silent = false)
+        loadCompanyFundamentals(symbol, _uiState.value.detailAnalysis?.currentPrice ?: 0.0, forceRefresh = true)
     }
 
     fun refreshDepthOnly() {
         val symbol = _uiState.value.selectedSymbol ?: return
         loadMarketDepth(symbol, forceRefresh = true, silent = false)
+    }
+
+    private fun loadCompanyFundamentals(symbol: String, priceHint: Double, forceRefresh: Boolean) {
+        fundamentalsJob?.cancel()
+        fundamentalsJob = viewModelScope.launch {
+            _uiState.update { it.copy(isFundamentalsLoading = true) }
+            val effectivePrice = _uiState.value.detailAnalysis?.currentPrice
+                ?: _uiState.value.analyses[symbol]?.currentPrice
+                ?: priceHint
+            intelRepository.fetchCompanyFundamentals(
+                rawSymbol = symbol,
+                currentPrice = effectivePrice,
+                macro = _uiState.value.macroSnapshot,
+                forceRefresh = forceRefresh
+            ).onSuccess { fund ->
+                _uiState.update { state ->
+                    if (state.selectedSymbol != symbol) return@update state
+                    val master = state.detailAnalysis?.let { da ->
+                        UnifiedAnalysisEngine.synthesize(
+                            analysis = da,
+                            depth = state.detailDepth,
+                            fundamentals = fund,
+                            macro = state.macroSnapshot
+                        )
+                    }
+                    state.copy(
+                        detailFundamentals = fund,
+                        isFundamentalsLoading = false,
+                        detailMasterReport = master ?: state.detailMasterReport
+                    )
+                }
+            }.onFailure {
+                _uiState.update { state ->
+                    if (state.selectedSymbol == symbol) state.copy(isFundamentalsLoading = false) else state
+                }
+            }
+        }
     }
 
     private fun loadMarketDepth(symbol: String, forceRefresh: Boolean, silent: Boolean = false) {
@@ -541,7 +682,14 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             state.analyses
                         }
-                        val master = patchedDetail?.let { UnifiedAnalysisEngine.synthesize(it, live.depth) }
+                        val master = patchedDetail?.let {
+                            UnifiedAnalysisEngine.synthesize(
+                                analysis = it,
+                                depth = live.depth,
+                                fundamentals = state.detailFundamentals?.takeIf { f -> f.symbol == symbol },
+                                macro = state.macroSnapshot
+                            )
+                        }
                         state.copy(
                             analyses = updatedMap,
                             detailAnalysis = patchedDetail ?: currentDetail,
@@ -631,7 +779,13 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val activeDepth = state.detailDepth?.takeIf { it.symbol == symbol }
                         ?: state.topPickDepths[symbol]
-                    val master = UnifiedAnalysisEngine.synthesize(analysis, activeDepth)
+                    val activeFundamentals = state.detailFundamentals?.takeIf { it.symbol == symbol }
+                    val master = UnifiedAnalysisEngine.synthesize(
+                        analysis = analysis,
+                        depth = activeDepth,
+                        fundamentals = activeFundamentals,
+                        macro = state.macroSnapshot
+                    )
                     state.copy(
                         analyses = updatedMap,
                         detailAnalysis = analysis,

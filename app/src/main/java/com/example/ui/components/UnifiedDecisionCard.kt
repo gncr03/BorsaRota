@@ -109,13 +109,13 @@ fun UnifiedDecisionCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (report.depthIncluded) {
-                            "5/5 Canlı Katman (Fiyat + Derinlik + Akış)"
+                        text = if (report.activeLayerCount >= report.totalLayerCount) {
+                            "${report.activeLayerCount}/${report.totalLayerCount} Katman (Fiyat + Derinlik + Şirket + Haber)"
                         } else {
-                            "4/5 Katman • Canlı derinlik bekleniyor..."
+                            "${report.activeLayerCount}/${report.totalLayerCount} Canlı Katman Aktif..."
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (report.depthIncluded) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (report.activeLayerCount >= 6) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

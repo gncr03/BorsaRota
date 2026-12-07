@@ -68,6 +68,7 @@ import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.RadarFilter
 import com.example.ui.components.LiveSyncStatusPill
+import com.example.ui.components.MacroNewsPulseCard
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
@@ -81,6 +82,8 @@ fun PreBreakoutRadarScreen(
     onSelectFilter: (RadarFilter) -> Unit,
     onOpenStock: (String) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshMacroNews: () -> Unit,
+    onScanAllBist: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -124,6 +127,62 @@ fun PreBreakoutRadarScreen(
                     depths = uiState.topPickDepths,
                     onOpenStock = onOpenStock
                 )
+            }
+        }
+
+        item(key = "macro_news_pulse") {
+            MacroNewsPulseCard(
+                snapshot = uiState.macroSnapshot,
+                isLoading = uiState.isMacroLoading,
+                onRefresh = onRefreshMacroNews
+            )
+        }
+
+        if (uiState.analyses.size < uiState.catalogTotalCount) {
+            item(key = "radar_full_scan_cta") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                        .border(1.dp, marketColors.bullish.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !uiState.isFullCatalogScanning, onClick = onScanAllBist)
+                        .testTag("radar_scan_all_bist_button")
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (uiState.isFullCatalogScanning) {
+                                "Tüm BIST Hisseleri Taranıyor (${uiState.analyses.size}/${uiState.catalogTotalCount})..."
+                            } else {
+                                "Tüm BIST Evrenini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount} Hisse)"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = marketColors.bullish
+                        )
+                        Text(
+                            text = "BIST 100 + Yıldız Pazar tüm hisselerde yükseliş öncesi fırsatları bul",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (uiState.isFullCatalogScanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = marketColors.bullish
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            tint = marketColors.bullish,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 

@@ -213,6 +213,8 @@ private fun MainContentHost(
             symbol = activeSymbol,
             analysis = uiState.detailAnalysis,
             depth = uiState.detailDepth,
+            fundamentals = uiState.detailFundamentals,
+            isFundamentalsLoading = uiState.isFundamentalsLoading,
             masterReport = uiState.detailMasterReport,
             priceTickDirection = uiState.detailPriceTickDirection,
             livePulseCount = uiState.detailLivePulseCount,
@@ -238,6 +240,8 @@ private fun MainContentHost(
                 onSelectFilter = viewModel::selectRadarFilter,
                 onOpenStock = viewModel::openStockDetail,
                 onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                onRefreshMacroNews = { viewModel.refreshMacroNews() },
+                onScanAllBist = { viewModel.scanAllBistCatalog() },
                 modifier = modifier
             )
 
@@ -247,6 +251,7 @@ private fun MainContentHost(
                 onSignalFilterChange = viewModel::selectSignalFilter,
                 onSectorChange = viewModel::selectSector,
                 onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
+                onScanAllBist = { viewModel.scanAllBistCatalog() },
                 onOpenStock = viewModel::openStockDetail,
                 onToggleFavorite = viewModel::toggleFavorite,
                 modifier = modifier

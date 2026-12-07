@@ -9,13 +9,18 @@ enum class BistSector(val label: String) {
     ENERJI("Enerji"),
     TEKNOLOJI("Teknoloji"),
     PERAKENDE("Perakende"),
+    GYO("GYO & İnşaat"),
+    GIDA("Gıda & İçecek"),
+    MADEN("Madencilik"),
     DIGER("Diğer")
 }
 
 data class BistStockInfo(
     val symbol: String,
     val name: String,
-    val sector: BistSector
+    val sector: BistSector,
+    val isExporter: Boolean = false,
+    val bistTier: String = "BIST 100"
 )
 
 data class Candle(
@@ -286,6 +291,10 @@ data class MasterDecisionReport(
     val masterScore: Int,
     val verdict: MasterVerdict,
     val depthIncluded: Boolean,
+    val fundamentalIncluded: Boolean = false,
+    val macroNewsIncluded: Boolean = false,
+    val activeLayerCount: Int = if (depthIncluded) 5 else 4,
+    val totalLayerCount: Int = 7,
     val pillars: List<AnalysisPillar>,
     val refinedEntryLow: Double,
     val refinedEntryHigh: Double,
@@ -302,5 +311,83 @@ data class MasterDecisionReport(
     val riskWarnings: List<String>,
     val actionBriefing: String
 )
+
+enum class NewsSentiment(val label: String) {
+    POSITIVE("Olumlu"),
+    NEUTRAL("Nötr"),
+    NEGATIVE("Olumsuz")
+}
+
+enum class NewsScope(val label: String) {
+    TURKEY("Türkiye"),
+    GLOBAL("Dünya"),
+    COMPANY("Şirket")
+}
+
+data class MarketNewsItem(
+    val title: String,
+    val source: String,
+    val publishedLabel: String,
+    val link: String,
+    val scope: NewsScope,
+    val sentiment: NewsSentiment,
+    val matchedKeywords: List<String> = emptyList()
+)
+
+data class MacroQuote(
+    val symbol: String,
+    val label: String,
+    val price: Double,
+    val changePercent: Double,
+    val unitSuffix: String = "",
+    val isRiskGauge: Boolean = false
+)
+
+data class MacroAndNewsSnapshot(
+    val usdTry: MacroQuote?,
+    val eurTry: MacroQuote?,
+    val goldOz: MacroQuote?,
+    val brentOil: MacroQuote?,
+    val sp500: MacroQuote?,
+    val vix: MacroQuote?,
+    val turkeyNews: List<MarketNewsItem>,
+    val globalNews: List<MarketNewsItem>,
+    val macroScore: Int,
+    val turkeyNewsScore: Int,
+    val globalNewsScore: Int,
+    val macroRegimeLabel: String,
+    val positiveFactors: List<String>,
+    val negativeFactors: List<String>,
+    val updatedAtMillis: Long
+) {
+    val allQuotes: List<MacroQuote>
+        get() = listOfNotNull(usdTry, eurTry, goldOz, brentOil, sp500, vix)
+}
+
+data class CompanyFundamentals(
+    val symbol: String,
+    val companyName: String,
+    val sector: BistSector,
+    val bistTier: String,
+    val isExporter: Boolean,
+    val fiftyTwoWeekHigh: Double?,
+    val fiftyTwoWeekLow: Double?,
+    val fiftyTwoWeekPositionPct: Double?,
+    val distanceFrom52wHighPct: Double?,
+    val trailingPe: Double?,
+    val priceToBook: Double?,
+    val marketCapTl: Double?,
+    val dividendYieldPct: Double?,
+    val profitMarginPct: Double?,
+    val returnOnEquityPct: Double?,
+    val analystTargetPrice: Double?,
+    val companyNews: List<MarketNewsItem>,
+    val companyNewsScore: Int,
+    val fundamentalScore: Int,
+    val positiveConditions: List<String>,
+    val negativeConditions: List<String>,
+    val updatedAtMillis: Long
+)
+
 
 

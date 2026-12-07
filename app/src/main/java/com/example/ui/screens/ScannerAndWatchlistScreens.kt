@@ -64,6 +64,7 @@ fun ScannerScreen(
     onSignalFilterChange: (SignalFilter) -> Unit,
     onSectorChange: (BistSector) -> Unit,
     onRefresh: () -> Unit,
+    onScanAllBist: () -> Unit,
     onOpenStock: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -82,7 +83,7 @@ fun ScannerScreen(
             (info.symbol.contains(normalizedQuery, ignoreCase = true) ||
                 info.name.contains(uiState.searchQuery.trim(), ignoreCase = true)) &&
                 info.symbol !in uiState.analyses
-        }.take(5)
+        }.take(12)
     } else {
         emptyList()
     }
@@ -104,6 +105,54 @@ fun ScannerScreen(
                 lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
             )
+        }
+
+        if (uiState.analyses.size < uiState.catalogTotalCount) {
+            item(key = "scanner_full_catalog_cta") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(marketColors.bullishContainer.copy(alpha = 0.7f))
+                        .border(1.dp, marketColors.bullish.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(enabled = !uiState.isFullCatalogScanning, onClick = onScanAllBist)
+                        .testTag("scanner_scan_all_bist_button")
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (uiState.isFullCatalogScanning) {
+                                "Tüm BIST Taranıyor (${uiState.analyses.size} / ${uiState.catalogTotalCount} Hisse)..."
+                            } else {
+                                "Tüm BIST Hisselerini Yükle (${uiState.analyses.size}/${uiState.catalogTotalCount})"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = marketColors.bullish
+                        )
+                        Text(
+                            text = "BIST 100 + Yıldız Pazar tüm hisseler canlı taranır (ayrıca herhangi bir BIST kodunu arayabilirsiniz)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (uiState.isFullCatalogScanning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = marketColors.bullish
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            tint = marketColors.bullish
+                        )
+                    }
+                }
+            }
         }
 
         item(key = "search_input") {
@@ -261,7 +310,7 @@ fun ScannerScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    BistSector.entries.filter { it != BistSector.DIGER }.forEach { sector ->
+                    BistSector.entries.forEach { sector ->
                         FilterChip(
                             selected = uiState.selectedSector == sector,
                             onClick = { onSectorChange(sector) },

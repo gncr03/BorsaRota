@@ -45,7 +45,9 @@ data class YahooChartMeta(
     @Json(name = "previousClose") val previousClose: Double?,
     @Json(name = "regularMarketDayHigh") val regularMarketDayHigh: Double?,
     @Json(name = "regularMarketDayLow") val regularMarketDayLow: Double?,
-    @Json(name = "regularMarketVolume") val regularMarketVolume: Long?
+    @Json(name = "regularMarketVolume") val regularMarketVolume: Long?,
+    @Json(name = "fiftyTwoWeekHigh") val fiftyTwoWeekHigh: Double?,
+    @Json(name = "fiftyTwoWeekLow") val fiftyTwoWeekLow: Double?
 )
 
 @JsonClass(generateAdapter = true)
@@ -62,6 +64,19 @@ data class YahooQuote(
     @Json(name = "volume") val volume: List<Long?>?
 )
 
+@JsonClass(generateAdapter = true)
+data class YahooSearchResponse(
+    @Json(name = "news") val news: List<YahooSearchNewsItem>?
+)
+
+@JsonClass(generateAdapter = true)
+data class YahooSearchNewsItem(
+    @Json(name = "title") val title: String?,
+    @Json(name = "publisher") val publisher: String?,
+    @Json(name = "link") val link: String?,
+    @Json(name = "providerPublishTime") val providerPublishTime: Long?
+)
+
 interface YahooFinanceApi {
     @GET("v8/finance/chart/{ticker}")
     suspend fun getChart(
@@ -70,10 +85,17 @@ interface YahooFinanceApi {
         @Query("interval") interval: String,
         @Query("includePrePost") includePrePost: Boolean = false
     ): YahooChartResponse
+
+    @GET("v1/finance/search")
+    suspend fun searchNews(
+        @Query("q") query: String,
+        @Query("quotesCount") quotesCount: Int = 1,
+        @Query("newsCount") newsCount: Int = 6
+    ): YahooSearchResponse
 }
 
 object YahooFinanceClient {
-    private val okHttpClient: OkHttpClient by lazy {
+    val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
@@ -83,7 +105,7 @@ object YahooFinanceClient {
                         "User-Agent",
                         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
                     )
-                    .header("Accept", "application/json")
+                    .header("Accept", "application/json, application/xml, text/xml, */*")
                     .build()
                 chain.proceed(request)
             }
@@ -108,3 +130,4 @@ object YahooFinanceClient {
             .create(YahooFinanceApi::class.java)
     }
 }
+
