@@ -1,8 +1,11 @@
 package com.example.ui
 
 import android.app.Application
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AiPreBreakoutCandidateInput
+import com.example.data.AiStockAdvisorService
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
 import com.example.data.BistRepository
@@ -16,6 +19,9 @@ import com.example.data.UpdateCheckResult
 import com.example.data.UpsideOpportunityEngine
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
+import com.example.model.AiPreBreakoutUiState
+import com.example.model.AiPredictionUiState
+import com.example.model.AiStockPrediction
 import com.example.model.AnalysisTimeframe
 import com.example.model.BistSector
 import com.example.model.BotStateSnapshot
@@ -33,10 +39,12 @@ import com.example.model.SignalAction
 import com.example.model.StockAnalysis
 import com.example.model.UpsideOpportunity
 import com.example.notifications.UpsideNotificationHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -99,6 +107,9 @@ data class BistUiState(
     val detailMasterReport: MasterDecisionReport? = null,
     val detailFundamentals: CompanyFundamentals? = null,
     val isFundamentalsLoading: Boolean = false,
+    val detailAiState: AiPredictionUiState = AiPredictionUiState.Idle,
+    val cachedAiPredictions: Map<String, AiStockPrediction> = emptyMap(),
+    val aiPreBreakoutState: AiPreBreakoutUiState = AiPreBreakoutUiState.Idle,
     val detailPriceTickDirection: PriceTickDirection = PriceTickDirection.UNCHANGED,
     val detailLivePulseCount: Int = 0,
     val topPickDepths: Map<String, MarketDepthProfile> = emptyMap(),
@@ -233,6 +244,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BistRepository()
     private val intelRepository = MarketIntelRepository()
+    private val aiAdvisor = AiStockAdvisorService()
     private val preferences = UserPreferencesRepository(application.applicationContext)
     private val botRepository = MicroBotRepository(application.applicationContext)
 
@@ -245,6 +257,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private var detailJob: Job? = null
     private var depthJob: Job? = null
     private var fundamentalsJob: Job? = null
+    private var detailAiJob: Job? = null
+    private var preBreakoutAiJob: Job? = null
     private var topPickDepthJob: Job? = null
     private var autoRefreshJob: Job? = null
     private var detailTickCounter: Int = 0
@@ -472,34 +486,324 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scanAllBistCatalog() {
-        if (_uiState.value.isFullCatalogScanning) return
+        if (_uiState.value.isFullCatalogScanning) {
+            stopFullCatalogScan()
+            return
+        }
         fullScanJob?.cancel()
         fullScanJob = viewModelScope.launch {
             _uiState.update { it.copy(isFullCatalogScanning = true) }
-            val profile = _uiState.value.settings.riskProfile
-            val missingSymbols = BistStockCatalog.allSymbols.filter { it !in _uiState.value.analyses }
-            val batches = missingSymbols.chunked(18)
-            for (batch in batches) {
-                val results = repository.analyzeBatch(
-                    symbols = batch,
-                    timeframe = AnalysisTimeframe.SWING,
-                    riskProfile = profile,
-                    forceRefresh = false
-                )
-                if (results.isNotEmpty()) {
-                    _uiState.update { state ->
-                        val merged = state.analyses.toMutableMap()
-                        results.forEach { merged[it.symbol] = it }
-                        state.copy(
-                            analyses = merged,
-                            lastSyncedMillis = System.currentTimeMillis()
-                        )
+            try {
+                val profile = _uiState.value.settings.riskProfile
+                val missingSymbols = BistStockCatalog.allSymbols.filter { it !in _uiState.value.analyses }
+                val batches = missingSymbols.chunked(18)
+                for (batch in batches) {
+                    if (!isActive) break
+                    val results = repository.analyzeBatch(
+                        symbols = batch,
+                        timeframe = AnalysisTimeframe.SWING,
+                        riskProfile = profile,
+                        forceRefresh = false
+                    )
+                    if (results.isNotEmpty()) {
+                        _uiState.update { state ->
+                            val merged = state.analyses.toMutableMap()
+                            results.forEach { merged[it.symbol] = it }
+                            state.copy(
+                                analyses = merged,
+                                lastSyncedMillis = System.currentTimeMillis()
+                            )
+                        }
                     }
                 }
+            } finally {
+                _uiState.update { it.copy(isFullCatalogScanning = false) }
             }
-            _uiState.update { it.copy(isFullCatalogScanning = false) }
             evaluateUpsideOpportunities(triggerNotifications = true)
             enrichTopPicksWithLiveDepth(forceRefresh = false)
+        }
+    }
+
+    fun stopFullCatalogScan() {
+        fullScanJob?.cancel()
+        fullScanJob = null
+        _uiState.update { it.copy(isFullCatalogScanning = false) }
+    }
+
+    fun runAiStockPrediction() {
+        val symbol = _uiState.value.selectedSymbol ?: return
+        detailAiJob?.cancel()
+        detailAiJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    detailAiState = AiPredictionUiState.CollectingData(
+                        "$symbol için canlı fiyat, derinlik, SPK/KAP, bilanço, iş anlaşmaları ve makro veriler toplanıyor..."
+                    )
+                )
+            }
+            try {
+                val stateSnap = _uiState.value
+                val profile = stateSnap.settings.riskProfile
+                val timeframe = stateSnap.detailTimeframe
+
+                val (analysis, liveDepthWrap, macroSnap) = coroutineScope {
+                    val analysisDeferred = async {
+                        stateSnap.detailAnalysis?.takeIf { it.symbol == symbol }
+                            ?: repository.analyzeStock(symbol, timeframe, profile, forceRefresh = false).getOrNull()
+                    }
+                    val depthDeferred = async {
+                        val existing = stateSnap.detailDepth?.takeIf { it.symbol == symbol }
+                            ?: stateSnap.topPickDepths[symbol]
+                        if (existing != null) {
+                            null to existing
+                        } else {
+                            val live = repository.fetchLiveQuoteAndDepth(symbol, forceRefresh = true).getOrNull()
+                            live to live?.depth
+                        }
+                    }
+                    val macroDeferred = async {
+                        stateSnap.macroSnapshot
+                            ?: intelRepository.fetchMacroAndNews(forceRefresh = false).getOrNull()
+                    }
+                    Triple(analysisDeferred.await(), depthDeferred.await(), macroDeferred.await())
+                }
+
+                val baseAnalysis = analysis
+                    ?: throw IllegalStateException("$symbol için canlı piyasa verisi alınamadı.")
+
+                val (liveTick, resolvedDepth) = liveDepthWrap
+                val finalAnalysis = if (liveTick != null) {
+                    patchAnalysisWithLiveTick(baseAnalysis, liveTick)
+                } else {
+                    baseAnalysis
+                }
+
+                val resolvedFundamentals = _uiState.value.detailFundamentals?.takeIf { it.symbol == symbol }
+                    ?: _uiState.value.topPickFundamentals[symbol]
+                    ?: intelRepository.fetchCompanyFundamentals(
+                        rawSymbol = symbol,
+                        currentPrice = finalAnalysis.currentPrice,
+                        macro = macroSnap,
+                        forceRefresh = false
+                    ).getOrNull()
+
+                val bist100Quote = _uiState.value.bist100
+                    ?: repository.fetchBist100Index(forceRefresh = false).getOrNull()
+
+                val masterReport = UnifiedAnalysisEngine.synthesize(
+                    analysis = finalAnalysis,
+                    depth = resolvedDepth,
+                    fundamentals = resolvedFundamentals,
+                    macro = macroSnap
+                )
+
+                _uiState.update { state ->
+                    if (state.selectedSymbol != symbol) return@update state
+                    state.copy(
+                        detailAnalysis = finalAnalysis,
+                        detailDepth = resolvedDepth ?: state.detailDepth,
+                        detailFundamentals = resolvedFundamentals ?: state.detailFundamentals,
+                        detailMasterReport = masterReport,
+                        macroSnapshot = macroSnap ?: state.macroSnapshot,
+                        bist100 = bist100Quote ?: state.bist100,
+                        detailAiState = AiPredictionUiState.Analyzing(
+                            "$symbol tüm veri katmanları yapay zeka ile değerlendiriliyor..."
+                        )
+                    )
+                }
+
+                val prediction = aiAdvisor.analyzeSingleStock(
+                    analysis = finalAnalysis,
+                    depth = resolvedDepth,
+                    fundamentals = resolvedFundamentals,
+                    macro = macroSnap,
+                    masterReport = masterReport,
+                    bist100 = bist100Quote
+                )
+
+                _uiState.update { state ->
+                    val updatedCache = state.cachedAiPredictions + (symbol to prediction)
+                    if (state.selectedSymbol == symbol) {
+                        state.copy(
+                            cachedAiPredictions = updatedCache,
+                            detailAiState = AiPredictionUiState.Success(prediction)
+                        )
+                    } else {
+                        state.copy(cachedAiPredictions = updatedCache)
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("BistViewModel", "AI stock prediction timed out for $symbol", e)
+                _uiState.update { state ->
+                    if (state.selectedSymbol == symbol) {
+                        state.copy(
+                            detailAiState = AiPredictionUiState.Error(
+                                "Yapay zeka yanıt süresi aşıldı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+                            )
+                        )
+                    } else state
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BistViewModel", "AI stock prediction failed for $symbol", e)
+                _uiState.update { state ->
+                    if (state.selectedSymbol == symbol) {
+                        state.copy(
+                            detailAiState = AiPredictionUiState.Error(
+                                e.localizedMessage ?: "Yapay zeka analizi tamamlanamadı."
+                            )
+                        )
+                    } else state
+                }
+            }
+        }
+    }
+
+    fun runAiPreBreakoutHunter() {
+        val currentAnalyses = _uiState.value.analyses.values.toList()
+        if (currentAnalyses.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    aiPreBreakoutState = AiPreBreakoutUiState.Error(
+                        "Henüz canlı hisse verisi yüklenmedi. Lütfen tarama tamamlandıktan sonra tekrar deneyin."
+                    )
+                )
+            }
+            return
+        }
+
+        preBreakoutAiJob?.cancel()
+        preBreakoutAiJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    aiPreBreakoutState = AiPreBreakoutUiState.CollectingData(
+                        "Taranan ${currentAnalyses.size} BIST hissesinden yükseliş öncesi adaylar seçilip canlı derinlik, SPK/KAP, bilanço ve iş anlaşmaları toplanıyor..."
+                    )
+                )
+            }
+            try {
+                // Pick top 8 pre-breakout (non-overextended) candidates + 2 risk/overextended stocks for SELL warnings
+                val preBreakoutPool = currentAnalyses
+                    .filter { it.preBreakout.stage != BreakoutStage.OVEREXTENDED && it.preBreakout.stage != BreakoutStage.WEAK_STRUCTURE }
+                    .sortedWith(
+                        compareByDescending<StockAnalysis> { it.preBreakout.readinessScore }
+                            .thenByDescending { if (it.preBreakout.isSqueezeActive) 1 else 0 }
+                            .thenByDescending { if (it.netMoneyFlowTl > 0.0) 1 else 0 }
+                            .thenByDescending { it.dailySetup.dailyScore }
+                    )
+                    .take(8)
+
+                val fallbackPool = if (preBreakoutPool.size < 6) {
+                    (preBreakoutPool + currentAnalyses.sortedByDescending { it.preBreakout.readinessScore })
+                        .distinctBy { it.symbol }
+                        .take(8)
+                } else {
+                    preBreakoutPool
+                }
+
+                val riskPool = currentAnalyses
+                    .filter { it.symbol !in fallbackPool.map { p -> p.symbol }.toSet() }
+                    .sortedWith(
+                        compareByDescending<StockAnalysis> {
+                            (if (it.preBreakout.stage == BreakoutStage.OVEREXTENDED) 30 else 0) +
+                                (if (it.preBreakout.stage == BreakoutStage.WEAK_STRUCTURE) 25 else 0) +
+                                (if (it.rsi14 >= 72.0) 20 else 0) +
+                                (if (it.netMoneyFlowTl < 0.0) 15 else 0) +
+                                (100 - it.score)
+                        }
+                    )
+                    .take(2)
+
+                val selectedStocks = (fallbackPool + riskPool).distinctBy { it.symbol }
+
+                val stateSnap = _uiState.value
+                val macroSnap = stateSnap.macroSnapshot
+                    ?: intelRepository.fetchMacroAndNews(forceRefresh = false).getOrNull()
+                val bist100Quote = stateSnap.bist100
+                    ?: repository.fetchBist100Index(forceRefresh = false).getOrNull()
+
+                val enrichedInputs = coroutineScope {
+                    selectedStocks.map { stock ->
+                        async {
+                            val depth = stateSnap.topPickDepths[stock.symbol]
+                                ?: repository.fetchLiveQuoteAndDepth(stock.symbol, forceRefresh = false).getOrNull()?.depth
+                            val fund = stateSnap.topPickFundamentals[stock.symbol]
+                                ?: intelRepository.fetchCompanyFundamentals(
+                                    rawSymbol = stock.symbol,
+                                    currentPrice = stock.currentPrice,
+                                    macro = macroSnap,
+                                    forceRefresh = false
+                                ).getOrNull()
+                            val master = UnifiedAnalysisEngine.synthesize(
+                                analysis = stock,
+                                depth = depth,
+                                fundamentals = fund,
+                                macro = macroSnap
+                            )
+                            AiPreBreakoutCandidateInput(
+                                analysis = stock,
+                                depth = depth,
+                                fundamentals = fund,
+                                masterReport = master
+                            )
+                        }
+                    }.awaitAll()
+                }
+
+                // Cache freshly gathered depth/fundamentals/master reports back into state
+                _uiState.update { state ->
+                    val newDepths = state.topPickDepths.toMutableMap()
+                    val newFunds = state.topPickFundamentals.toMutableMap()
+                    val newMasters = state.topPickMasterReports.toMutableMap()
+                    enrichedInputs.forEach { item ->
+                        item.depth?.let { newDepths[item.analysis.symbol] = it }
+                        item.fundamentals?.let { newFunds[item.analysis.symbol] = it }
+                        item.masterReport?.let { newMasters[item.analysis.symbol] = it }
+                    }
+                    state.copy(
+                        macroSnapshot = macroSnap ?: state.macroSnapshot,
+                        bist100 = bist100Quote ?: state.bist100,
+                        topPickDepths = newDepths,
+                        topPickFundamentals = newFunds,
+                        topPickMasterReports = newMasters,
+                        aiPreBreakoutState = AiPreBreakoutUiState.Analyzing(
+                            "Yapay zeka ${enrichedInputs.size} BIST hissesinin teknik, derinlik, SPK/bilanço ve iş anlaşması verilerini karşılaştırıyor..."
+                        )
+                    )
+                }
+
+                val result = aiAdvisor.findPreBreakoutStocks(
+                    candidates = enrichedInputs,
+                    macro = macroSnap,
+                    bist100 = bist100Quote,
+                    totalScannedUniverse = currentAnalyses.size
+                )
+
+                _uiState.update {
+                    it.copy(aiPreBreakoutState = AiPreBreakoutUiState.Success(result))
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e("BistViewModel", "AI pre-breakout hunter timed out", e)
+                _uiState.update {
+                    it.copy(
+                        aiPreBreakoutState = AiPreBreakoutUiState.Error(
+                            "Yapay zeka taraması zaman aşımına uğradı. Lütfen tekrar deneyin."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BistViewModel", "AI pre-breakout hunter failed", e)
+                _uiState.update {
+                    it.copy(
+                        aiPreBreakoutState = AiPreBreakoutUiState.Error(
+                            e.localizedMessage ?: "Yükseliş öncesi yapay zeka taraması tamamlanamadı."
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -644,7 +948,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val initialMaster = existingSwing?.let {
             UnifiedAnalysisEngine.synthesize(it, existingDepth, existingFundamentals, macro)
         }
+        val existingAi = _uiState.value.cachedAiPredictions[clean]
         detailTickCounter = 0
+        detailAiJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -655,6 +961,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 detailDepthError = null,
                 detailFundamentals = existingFundamentals,
                 detailMasterReport = initialMaster,
+                detailAiState = existingAi?.let { pred -> AiPredictionUiState.Success(pred) }
+                    ?: AiPredictionUiState.Idle,
                 detailPriceTickDirection = PriceTickDirection.UNCHANGED,
                 secondsUntilNextRefresh = minOf(it.settings.autoRefreshIntervalSec, 5)
             )
@@ -669,6 +977,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         detailJob?.cancel()
         depthJob?.cancel()
         fundamentalsJob?.cancel()
+        detailAiJob?.cancel()
         detailTickCounter = 0
         _uiState.update {
             it.copy(
@@ -682,6 +991,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 detailFundamentals = null,
                 isFundamentalsLoading = false,
                 detailMasterReport = null,
+                detailAiState = AiPredictionUiState.Idle,
                 detailPriceTickDirection = PriceTickDirection.UNCHANGED
             )
         }

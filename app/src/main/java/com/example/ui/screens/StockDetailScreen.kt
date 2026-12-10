@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.AiPredictionUiState
 import com.example.model.AnalysisTimeframe
 import com.example.model.CompanyFundamentals
 import com.example.model.IndicatorReading
@@ -75,6 +77,7 @@ import com.example.model.MasterDecisionReport
 import com.example.model.PriceTickDirection
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
+import com.example.ui.components.AiStockPredictionCard
 import com.example.ui.components.CompanyAndNewsIntelCard
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketDepthCard
@@ -101,6 +104,7 @@ fun StockDetailScreen(
     fundamentals: CompanyFundamentals?,
     isFundamentalsLoading: Boolean,
     masterReport: MasterDecisionReport?,
+    aiState: AiPredictionUiState,
     priceTickDirection: PriceTickDirection,
     livePulseCount: Int,
     isDepthLoading: Boolean,
@@ -116,6 +120,7 @@ fun StockDetailScreen(
     onToggleFavorite: () -> Unit,
     onRetry: () -> Unit,
     onRefreshDepth: () -> Unit,
+    onRunAiPrediction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -229,9 +234,10 @@ fun StockDetailScreen(
         val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
         val hasMaster = masterReport != null
-        val depthItemIdx = if (hasMaster) 4 else 3
-        val chartItemIdx = if (hasMaster) 10 else 9
-        val calcItemIdx = if (hasMaster) 12 else 11
+        val aiItemIdx = 3
+        val depthItemIdx = if (hasMaster) 5 else 4
+        val chartItemIdx = if (hasMaster) 11 else 10
+        val calcItemIdx = if (hasMaster) 13 else 12
 
         LazyColumn(
             state = listState,
@@ -257,52 +263,76 @@ fun StockDetailScreen(
                 MoneyFlowDetailStrip(analysis = data)
             }
 
-            // 2. Quick Jump Pills (1-tap jump to Derinlik, Grafik, Lot Hesap)
+            // 2. Quick Jump Pills (1-tap jump to AI, Derinlik, Grafik, Lot Hesap)
             item(key = "quick_jump_row") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FilterChip(
                         selected = true,
+                        onClick = { scope.launch { listState.animateScrollToItem(aiItemIdx) } },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        label = { Text("AI", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .testTag("jump_ai_chip"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                        )
+                    )
+                    FilterChip(
+                        selected = false,
                         onClick = { scope.launch { listState.animateScrollToItem(depthItemIdx) } },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Filled.Layers,
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         },
-                        label = { Text("Derinlik", style = MaterialTheme.typography.labelMedium) },
+                        label = { Text("Derinlik", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("jump_depth_chip"),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = marketColors.bullishContainer,
-                            selectedLabelColor = marketColors.bullish,
-                            selectedLeadingIconColor = marketColors.bullish
-                        )
+                            .weight(1.15f)
+                            .testTag("jump_depth_chip")
                     )
                     FilterChip(
                         selected = false,
                         onClick = { scope.launch { listState.animateScrollToItem(chartItemIdx) } },
-                        label = { Text("Grafik", style = MaterialTheme.typography.labelMedium) },
+                        label = { Text("Grafik", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.95f)
                             .testTag("jump_chart_chip")
                     )
                     FilterChip(
                         selected = false,
                         onClick = { scope.launch { listState.animateScrollToItem(calcItemIdx) } },
-                        label = { Text("Lot Hesap", style = MaterialTheme.typography.labelMedium) },
+                        label = { Text("Lot", style = MaterialTheme.typography.labelMedium, maxLines = 1) },
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.75f)
                             .testTag("jump_calc_chip")
                     )
                 }
             }
 
-            // 3. Unified 5-Pillar Master Decision Engine (Price + Tech + Flow + Pre-Breakout + Live Depth)
+            // 3. Institutional AI Buy/Sell Prediction Card (All Live Data Synthesized)
+            item(key = "ai_stock_prediction_card") {
+                AiStockPredictionCard(
+                    symbol = data.symbol,
+                    state = aiState,
+                    onRunPrediction = onRunAiPrediction
+                )
+            }
+
+            // 4. Unified 7-Pillar Master Decision Engine (Price + Tech + Flow + Pre-Breakout + Depth + SPK/Bilanço + Macro)
             if (masterReport != null) {
                 item(key = "unified_decision_card") {
                     UnifiedDecisionCard(report = masterReport)

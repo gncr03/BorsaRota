@@ -67,6 +67,7 @@ import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.RadarFilter
+import com.example.ui.components.AiPreBreakoutHunterCard
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MacroNewsPulseCard
 import com.example.ui.components.MarketErrorCard
@@ -85,6 +86,7 @@ fun PreBreakoutRadarScreen(
     onRefresh: () -> Unit,
     onRefreshMacroNews: () -> Unit,
     onScanAllBist: () -> Unit,
+    onRunAiPreBreakoutHunter: () -> Unit,
     onSelectMinUpside: (Double) -> Unit,
     onNotificationActionClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -119,6 +121,15 @@ fun PreBreakoutRadarScreen(
                 secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
                 lastSyncedMillis = uiState.lastSyncedMillis,
                 onRefresh = onRefresh
+            )
+        }
+
+        item(key = "ai_prebreakout_hunter") {
+            AiPreBreakoutHunterCard(
+                state = uiState.aiPreBreakoutState,
+                analyzedStockCount = uiState.analyses.size,
+                onRunHunter = onRunAiPreBreakoutHunter,
+                onOpenStock = onOpenStock
             )
         }
 
@@ -163,7 +174,7 @@ fun PreBreakoutRadarScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .border(1.dp, marketColors.bullish.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                        .clickable(enabled = !uiState.isFullCatalogScanning, onClick = onScanAllBist)
+                        .clickable(onClick = onScanAllBist)
                         .testTag("radar_scan_all_bist_button")
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -172,15 +183,15 @@ fun PreBreakoutRadarScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uiState.isFullCatalogScanning) {
-                                "Tüm BIST Hisseleri Taranıyor (${uiState.analyses.size}/${uiState.catalogTotalCount})..."
+                                "Tüm BIST Taranıyor (${uiState.analyses.size}/${uiState.catalogTotalCount}) • Durdurmak için dokun"
                             } else {
-                                "Tüm BIST Evrenini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount} Hisse)"
+                                "Tüm BIST Hisselerini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount} Hisse)"
                             },
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = marketColors.bullish
                         )
                         Text(
-                            text = "BIST 100 + Yıldız Pazar tüm hisselerde yükseliş öncesi fırsatları bul",
+                            text = "Yıldız, Ana ve Alt Pazar dahil tüm Borsa İstanbul hisselerinde yükseliş öncesini tara",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

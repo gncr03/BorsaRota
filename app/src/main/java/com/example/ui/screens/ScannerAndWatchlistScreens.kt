@@ -77,13 +77,16 @@ fun ScannerScreen(
     val showDirectAnalyzeCta = normalizedQuery.length in 3..6 &&
         scanned.none { it.symbol.equals(normalizedQuery, ignoreCase = true) }
 
-    // Also surface catalog suggestions not yet loaded when searching
-    val unloadedCatalogMatches = if (normalizedQuery.length >= 2) {
+    // Surface matching catalog stocks from the complete 500+ BIST catalog even before full scan completes
+    val trimmedQuery = uiState.searchQuery.trim()
+    val unloadedCatalogMatches = if (trimmedQuery.isNotEmpty() || uiState.selectedSector != BistSector.ALL) {
         BistStockCatalog.allStocks.filter { info ->
-            (info.symbol.contains(normalizedQuery, ignoreCase = true) ||
-                info.name.contains(uiState.searchQuery.trim(), ignoreCase = true)) &&
-                info.symbol !in uiState.analyses
-        }.take(12)
+            val matchesQuery = trimmedQuery.isEmpty() ||
+                info.symbol.contains(normalizedQuery, ignoreCase = true) ||
+                info.name.contains(trimmedQuery, ignoreCase = true)
+            val matchesSector = uiState.selectedSector == BistSector.ALL || info.sector == uiState.selectedSector
+            matchesQuery && matchesSector && info.symbol !in uiState.analyses
+        }.take(25)
     } else {
         emptyList()
     }
@@ -115,7 +118,7 @@ fun ScannerScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(marketColors.bullishContainer.copy(alpha = 0.7f))
                         .border(1.dp, marketColors.bullish.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .clickable(enabled = !uiState.isFullCatalogScanning, onClick = onScanAllBist)
+                        .clickable(onClick = onScanAllBist)
                         .testTag("scanner_scan_all_bist_button")
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -124,15 +127,15 @@ fun ScannerScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uiState.isFullCatalogScanning) {
-                                "Tüm BIST Taranıyor (${uiState.analyses.size} / ${uiState.catalogTotalCount} Hisse)..."
+                                "Tüm BIST Taranıyor (${uiState.analyses.size} / ${uiState.catalogTotalCount}) • Durdur"
                             } else {
-                                "Tüm BIST Hisselerini Yükle (${uiState.analyses.size}/${uiState.catalogTotalCount})"
+                                "Tüm BIST Hisselerini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount})"
                             },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = marketColors.bullish
                         )
                         Text(
-                            text = "BIST 100 + Yıldız Pazar tüm hisseler canlı taranır (ayrıca herhangi bir BIST kodunu arayabilirsiniz)",
+                            text = "Yıldız, Ana ve Alt Pazar dahil ${uiState.catalogTotalCount} BIST hissesi eklendi — arayarak anında AI + canlı analiz açabilirsiniz",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -269,7 +272,7 @@ fun ScannerScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${info.name} • ${info.sector.label}",
+                            text = "${info.name} • ${info.sector.label} • ${info.bistTier}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.configureAppCheck
 import com.example.notifications.UpsideNotificationHelper
 import com.example.ui.BistUiState
 import com.example.ui.BistViewModel
@@ -77,6 +78,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Configure Firebase App Check with launch intent BEFORE UI, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
         pendingOpenSymbol = intent?.getStringExtra(UpsideNotificationHelper.EXTRA_OPEN_SYMBOL)
         enableEdgeToEdge()
         setContent {
@@ -357,6 +360,7 @@ private fun MainContentHost(
                 fundamentals = uiState.detailFundamentals,
                 isFundamentalsLoading = uiState.isFundamentalsLoading,
                 masterReport = uiState.detailMasterReport,
+                aiState = uiState.detailAiState,
                 priceTickDirection = uiState.detailPriceTickDirection,
                 livePulseCount = uiState.detailLivePulseCount,
                 isDepthLoading = uiState.isDepthLoading,
@@ -372,6 +376,7 @@ private fun MainContentHost(
                 onToggleFavorite = { viewModel.toggleFavorite(activeSymbol) },
                 onRetry = { viewModel.retryDetail() },
                 onRefreshDepth = { viewModel.refreshDepthOnly() },
+                onRunAiPrediction = { viewModel.runAiStockPrediction() },
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -383,6 +388,7 @@ private fun MainContentHost(
                     onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
                     onRefreshMacroNews = { viewModel.refreshMacroNews() },
                     onScanAllBist = { viewModel.scanAllBistCatalog() },
+                    onRunAiPreBreakoutHunter = { viewModel.runAiPreBreakoutHunter() },
                     onSelectMinUpside = viewModel::setMinUpsideAlertPct,
                     onNotificationActionClick = {
                         val shouldEnable = !uiState.hasNotificationPermission || !uiState.settings.upsideAlertsEnabled

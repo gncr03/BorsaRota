@@ -1076,8 +1076,121 @@ class TechnicalAnalysisEngineTest {
         )
         assertTrue("SPK-warned company must be excluded from upside opportunities", oppEval.opportunities.isEmpty())
     }
+
+    @Test
+    fun fullBistCatalogCoversAllMajorTiersWithoutDuplicates() {
+        val all = com.example.data.BistStockCatalog.allStocks
+        assertTrue(
+            "Full BIST catalog should include at least 450 distinct stocks, found ${all.size}",
+            all.size >= 450
+        )
+        assertEquals(
+            "Every BIST ticker symbol must be strictly unique",
+            all.size,
+            all.map { it.symbol }.toSet().size
+        )
+        val symbols = all.map { it.symbol }.toSet()
+        listOf("THYAO", "ASELS", "GARAN", "AKBNK", "KCHOL", "TUPRS", "BIMAS", "SASA", "ASTOR", "MIATK", "ALTNY", "CWENE", "REEDR", "EUPWR").forEach { key ->
+            assertTrue("Expected BIST ticker $key to exist in catalog", key in symbols)
+        }
+    }
+
+    @Test
+    fun aiAdvisorDossiersIncludeTechnicalDepthSpkProfitDealsAndMacroLayers() {
+        val candles = buildTrendCandles(startPrice = 180.0, driftPerBar = 0.25)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val analysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "ASELS", name = "Aselsan", bistTier = "BIST 30"),
+            candles = candles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+        val baseTs = 1_710_000_000L
+        val intraday = List(20) { i ->
+            val p = analysis.currentPrice - 1.0 + i * 0.06
+            Candle(baseTs + i * 60L, p - 0.1, p + 0.15, p - 0.12, p + 0.12, 65_000L)
+        }
+        val depth = com.example.data.MarketDepthEngine.buildDepth(
+            symbol = "ASELS",
+            intradayCandles = intraday,
+            livePrice = analysis.currentPrice,
+            resolution = com.example.model.DepthSourceResolution.INTRADAY_1M
+        )
+        val dealNews = listOf(
+            com.example.model.MarketNewsItem(
+                title = "ASELS 95 milyon dolarlık yeni iş anlaşması imzaladı",
+                source = "KAP",
+                publishedLabel = "10 Dec 10:00",
+                link = "",
+                scope = com.example.model.NewsScope.COMPANY,
+                sentiment = com.example.model.NewsSentiment.POSITIVE
+            )
+        )
+        val fundamentals = com.example.data.MarketNewsEngine.evaluateCompanyFundamentals(
+            stockInfo = testStock.copy(symbol = "ASELS", name = "Aselsan", bistTier = "BIST 30"),
+            currentPrice = analysis.currentPrice,
+            fiftyTwoWeekHigh = analysis.currentPrice * 1.3,
+            fiftyTwoWeekLow = analysis.currentPrice * 0.7,
+            trailingPe = 12.5,
+            priceToBook = 1.9,
+            marketCapTl = 360_000_000_000.0,
+            dividendYieldPct = 1.2,
+            profitMarginPct = 19.5,
+            returnOnEquityPct = 28.0,
+            analystTargetPrice = analysis.currentPrice * 1.25,
+            companyNews = dealNews,
+            macro = null,
+            netIncomeTl = 14_000_000_000.0,
+            totalRevenueTl = 72_000_000_000.0
+        )
+        val macro = com.example.data.MarketNewsEngine.evaluateMacroSnapshot(
+            usdTry = com.example.model.MacroQuote("USDTRY=X", "Dolar/TL", 36.2, 0.2, "TL"),
+            eurTry = null,
+            goldOz = null,
+            brentOil = null,
+            sp500 = null,
+            vix = null,
+            turkeyNews = emptyList(),
+            globalNews = emptyList()
+        )
+        val report = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, depth, fundamentals, macro)
+
+        val singleDossier = com.example.data.AiStockAdvisorService.buildSingleStockDossier(
+            analysis = analysis,
+            depth = depth,
+            fundamentals = fundamentals,
+            macro = macro,
+            masterReport = report,
+            bist100 = com.example.model.MarketIndexQuote("XU100", "BIST 100", 10250.0, 0.85, 10163.0)
+        )
+        assertTrue(singleDossier.contains("ASELS"))
+        assertTrue(singleDossier.contains("CANLI DERİNLİK"))
+        assertTrue(singleDossier.contains("SPK/KAP RAPORLARI"))
+        assertTrue(singleDossier.contains("TÜRKİYE & DÜNYA MAKRO"))
+        assertTrue(singleDossier.contains("7 KATMANLI NİCEL KARAR"))
+        assertTrue(singleDossier.contains("YÜKSELİŞ ÖNCESİ"))
+
+        val preDossier = com.example.data.AiStockAdvisorService.buildPreBreakoutDossier(
+            candidates = listOf(
+                com.example.data.AiPreBreakoutCandidateInput(
+                    analysis = analysis,
+                    depth = depth,
+                    fundamentals = fundamentals,
+                    masterReport = report
+                )
+            ),
+            macro = macro,
+            bist100 = com.example.model.MarketIndexQuote("XU100", "BIST 100", 10250.0, 0.85, 10163.0),
+            totalScannedUniverse = 500
+        )
+        assertTrue(preDossier.contains("Taranan BIST Evreni: 500 hisse"))
+        assertTrue(preDossier.contains("ASELS"))
+        assertTrue(preDossier.contains("SPK/Bilanço/İş"))
+    }
 }
-
-
-
-

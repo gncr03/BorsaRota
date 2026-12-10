@@ -449,5 +449,99 @@ data class UpsideOpportunity(
     val detectedAtMillis: Long
 )
 
+enum class AiTradeAction(val label: String) {
+    STRONG_BUY("GÜÇLÜ AL"),
+    BUY("KADEMELİ AL"),
+    HOLD("BEKLE / NÖTR"),
+    SELL("KADEMELİ SAT"),
+    STRONG_SELL("GÜÇLÜ SAT");
+
+    companion object {
+        fun fromWire(value: String?): AiTradeAction {
+            return when (value?.trim()?.uppercase()) {
+                "STRONG_BUY", "GUCLU_AL", "GÜÇLÜ AL" -> STRONG_BUY
+                "BUY", "AL", "KADEMELI_AL", "KADEMELİ AL" -> BUY
+                "SELL", "SAT", "KADEMELI_SAT", "KADEMELİ SAT" -> SELL
+                "STRONG_SELL", "GUCLU_SAT", "GÜÇLÜ SAT" -> STRONG_SELL
+                else -> HOLD
+            }
+        }
+    }
+}
+
+data class AiStockPrediction(
+    val symbol: String,
+    val action: AiTradeAction,
+    val confidencePct: Int,
+    val preBreakoutProbabilityPct: Int,
+    val riskLevel: String,
+    val horizonLabel: String,
+    val expectedMovePct: Double,
+    val entryLow: Double,
+    val entryHigh: Double,
+    val target1: Double,
+    val target2: Double,
+    val stopLoss: Double,
+    val executiveSummary: String,
+    val spkFinancialDealImpact: String,
+    val bullishFactors: List<String>,
+    val riskFactors: List<String>,
+    val actionPlan: String,
+    val dataLayersUsed: List<String>,
+    val modelUsed: String,
+    val generatedAtMillis: Long
+)
+
+sealed interface AiPredictionUiState {
+    data object Idle : AiPredictionUiState
+    data class CollectingData(val statusText: String) : AiPredictionUiState
+    data class Analyzing(val statusText: String) : AiPredictionUiState
+    data class Success(val prediction: AiStockPrediction) : AiPredictionUiState
+    data class Error(val message: String) : AiPredictionUiState
+}
+
+data class AiPreBreakoutPick(
+    val symbol: String,
+    val displayName: String,
+    val action: AiTradeAction,
+    val preBreakoutScore: Int,
+    val confidencePct: Int,
+    val stageLabel: String,
+    val currentPrice: Double,
+    val triggerPrice: Double,
+    val entryLow: Double,
+    val entryHigh: Double,
+    val target1: Double,
+    val stopLoss: Double,
+    val expectedUpsidePct: Double,
+    val whyBeforeRally: String,
+    val keyRisk: String
+)
+
+data class AiSellWarningItem(
+    val symbol: String,
+    val displayName: String,
+    val action: AiTradeAction,
+    val reason: String
+)
+
+data class AiPreBreakoutScanResult(
+    val marketOutlook: String,
+    val analyzedCandidateCount: Int,
+    val dataLayersSummary: String,
+    val topPreBreakoutPicks: List<AiPreBreakoutPick>,
+    val sellWarnings: List<AiSellWarningItem>,
+    val modelUsed: String,
+    val generatedAtMillis: Long
+)
+
+sealed interface AiPreBreakoutUiState {
+    data object Idle : AiPreBreakoutUiState
+    data class CollectingData(val statusText: String) : AiPreBreakoutUiState
+    data class Analyzing(val statusText: String) : AiPreBreakoutUiState
+    data class Success(val result: AiPreBreakoutScanResult) : AiPreBreakoutUiState
+    data class Error(val message: String) : AiPreBreakoutUiState
+}
+
 
 
