@@ -160,4 +160,21 @@ class AiStockAdvisorServiceTest {
         assertEquals(AiTradeAction.SELL, result.sellWarnings.first().action)
         assertTrue(result.dataLayersSummary.contains("TR & Dünya makro"))
     }
+
+    @Test
+    fun firebaseOptionsFromResourceInitializesDefaultFirebaseApp() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val options = com.google.firebase.FirebaseOptions.fromResource(context)
+        assertTrue(
+            "FirebaseOptions.fromResource(context) must not be null (google_app_id must resolve)",
+            options != null
+        )
+        assertEquals("gen-lang-client-0100798992", options?.projectId)
+        val app = if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            com.google.firebase.FirebaseApp.initializeApp(context)
+        } else {
+            com.google.firebase.FirebaseApp.getInstance()
+        }
+        assertTrue("Default FirebaseApp must initialize cleanly", app != null)
+    }
 }

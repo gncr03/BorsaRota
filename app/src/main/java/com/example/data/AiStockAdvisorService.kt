@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import android.util.Log
 import com.example.model.AiPreBreakoutPick
 import com.example.model.AiPreBreakoutScanResult
@@ -13,6 +14,7 @@ import com.example.model.MarketIndexQuote
 import com.example.model.MasterDecisionReport
 import com.example.model.StockAnalysis
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -58,7 +60,9 @@ data class AiPreBreakoutCandidateInput(
     val masterReport: MasterDecisionReport?
 )
 
-class AiStockAdvisorService {
+class AiStockAdvisorService(
+    private val appContext: Context? = null
+) {
 
     private val singleStockSystemInstruction = content {
         text(
@@ -270,6 +274,20 @@ class AiStockAdvisorService {
         return fallbackText to FALLBACK_MODEL_NAME
     }
 
+    private fun ensureFirebaseReady() {
+        val ctx = appContext
+        val initialized = if (ctx != null) {
+            ensureFirebaseInitialized(ctx) != null
+        } else {
+            runCatching { FirebaseApp.getInstance() }.isSuccess
+        }
+        if (!initialized) {
+            throw IllegalStateException(
+                "Bu APK derlemesinde Firebase yapılandırması (google-services.json) eksik. Lütfen APK'yı doğrudan AI Studio'dan 'Generate APK' ile oluşturun veya GitHub Actions'a GOOGLE_SERVICES_JSON secret ekleyin."
+            )
+        }
+    }
+
     suspend fun analyzeSingleStock(
         analysis: StockAnalysis,
         depth: MarketDepthProfile?,
@@ -278,6 +296,7 @@ class AiStockAdvisorService {
         masterReport: MasterDecisionReport?,
         bist100: MarketIndexQuote?
     ): AiStockPrediction {
+        ensureFirebaseReady()
         val dataLayers = buildDataLayerTags(depth, fundamentals, macro, masterReport)
         val prompt = buildSingleStockDossier(
             analysis = analysis,
@@ -313,6 +332,7 @@ class AiStockAdvisorService {
         totalScannedUniverse: Int
     ): AiPreBreakoutScanResult {
         require(candidates.isNotEmpty()) { "Yükseliş öncesi AI taraması için canlı hisse verisi bulunamadı." }
+        ensureFirebaseReady()
 
         val prompt = buildPreBreakoutDossier(
             candidates = candidates,

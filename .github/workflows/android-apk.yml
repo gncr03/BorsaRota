@@ -33,14 +33,34 @@ jobs:
       - name: Ensure debug keystore exists
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=TR"
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkey -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=TR"
+            fi
+          fi
+
+      - name: Ensure Firebase google-services.json exists
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -f app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            if printf '%s' "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            else
+              printf '%s' "$GOOGLE_SERVICES_JSON" | base64 -d > app/google-services.json
+            fi
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "::error::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON to GitHub Actions secrets or generate the APK directly from AI Studio."
+            exit 1
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests "com.example.TechnicalAnalysisEngineTest" --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest --tests "com.example.TechnicalAnalysisEngineTest" --tests "com.example.AiStockAdvisorServiceTest" --no-daemon --stacktrace
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace

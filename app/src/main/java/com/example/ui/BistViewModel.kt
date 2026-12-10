@@ -244,7 +244,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = BistRepository()
     private val intelRepository = MarketIntelRepository()
-    private val aiAdvisor = AiStockAdvisorService()
+    private val aiAdvisor = AiStockAdvisorService(application.applicationContext)
     private val preferences = UserPreferencesRepository(application.applicationContext)
     private val botRepository = MicroBotRepository(application.applicationContext)
 
