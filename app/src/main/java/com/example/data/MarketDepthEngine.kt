@@ -37,8 +37,18 @@ object MarketDepthEngine {
         resolution: DepthSourceResolution,
         nowMillis: Long = System.currentTimeMillis()
     ): MarketDepthProfile? {
-        val validBars = intradayCandles.filter { it.close > 0.0 && it.high >= it.low }
-        if (validBars.isEmpty()) return null
+        val allValidBars = intradayCandles.filter { it.close > 0.0 && it.high >= it.low }
+        if (allValidBars.isEmpty()) return null
+
+        // When using 5d/5m fallback outside market hours, isolate the latest trading session
+        // so VWAP, POC, and Kademe walls reflect the most recent session rather than a 5-day blur.
+        val validBars = if (resolution == DepthSourceResolution.INTRADAY_5M && allValidBars.size > 16) {
+            val latestDay = BistRepository.tradingDayKey(allValidBars.last().timestampSec)
+            val latestSession = allValidBars.filter { BistRepository.tradingDayKey(it.timestampSec) == latestDay }
+            if (latestSession.size >= 8) latestSession else allValidBars.takeLast(min(96, allValidBars.size))
+        } else {
+            allValidBars
+        }
 
         val lastPrice = (livePrice ?: validBars.last().close).takeIf { it > 0.0 } ?: return null
         val baseTick = bistTickSize(lastPrice)

@@ -854,7 +854,230 @@ class TechnicalAnalysisEngineTest {
         assertTrue("Closed trade net P&L must be positive", closed.netPnlTl > 0.0)
         assertTrue("Total equity must exceed starting 1000 TL capital", tick3.snapshot.totalEquityTl > 1_000.0)
     }
+
+    @Test
+    fun appUpdateCheckerParsesVersionJsonAndComparesVersionCode() {
+        assertTrue(
+            "Default update URL must point to BorsaRota, not smarters-pro",
+            com.example.data.AppUpdateChecker.DEFAULT_VERSION_JSON_URL.contains("BorsaRota")
+        )
+
+        val newerJson = """
+            {
+              "versionCode": 3,
+              "versionName": "1.2",
+              "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
+              "changelog": "Yeni robot iyileştirmeleri"
+            }
+        """.trimIndent()
+        val newerResult = com.example.data.AppUpdateChecker.parseAndCompare(
+            rawJson = newerJson,
+            currentVersionCode = 1,
+            currentVersionName = "1.0"
+        )
+        assertTrue("Newer versionCode must yield UpdateAvailable", newerResult is com.example.data.UpdateCheckResult.UpdateAvailable)
+        val info = (newerResult as com.example.data.UpdateCheckResult.UpdateAvailable).info
+        assertEquals(3, info.latestVersionCode)
+        assertEquals("1.2", info.latestVersionName)
+        assertEquals("https://github.com/gncr03/BorsaRota/releases/tag/v1.2", info.openUrl)
+
+        val sameJson = """{"versionCode": 1, "versionName": "1.0"}"""
+        val sameResult = com.example.data.AppUpdateChecker.parseAndCompare(
+            rawJson = sameJson,
+            currentVersionCode = 1,
+            currentVersionName = "1.0"
+        )
+        assertTrue("Equal versionCode must yield UpToDate", sameResult is com.example.data.UpdateCheckResult.UpToDate)
+    }
+
+    @Test
+    fun previousTradingDayCloseIgnoresSixMonthChartPreviousCloseAndDeduplicatesSameDayBars() {
+        val day1Ts = 1_765_000_000L
+        val day2Ts = day1Ts + 86_400L
+        val day3Ts = day2Ts + 86_400L
+        val day3DuplicateTs = day3Ts + 3_600L
+
+        val rawCandles = listOf(
+            Candle(day1Ts, 280.0, 285.0, 278.0, 284.0, 4_000_000L),
+            Candle(day2Ts, 284.5, 292.0, 283.0, 290.0, 5_000_000L),
+            Candle(day3Ts, 291.0, 296.0, 289.0, 295.0, 3_500_000L),
+            Candle(day3DuplicateTs, 291.0, 298.0, 289.0, 297.0, 6_200_000L)
+        )
+
+        val deduped = com.example.data.BistRepository.deduplicateDailyCandles(rawCandles)
+        assertEquals("Duplicate same-day trailing Yahoo bar must merge into 1 bar", 3, deduped.size)
+        assertEquals(297.0, deduped.last().close, 1e-6)
+        assertEquals(298.0, deduped.last().high, 1e-6)
+
+        // Yahoo returns metaPreviousClose = null and chartPreviousClose = 180.0 (6 months ago!) on 6mo/1d
+        val resolved = com.example.data.BistRepository.resolvePreviousTradingDayClose(
+            range = "6mo",
+            interval = "1d",
+            candles = deduped,
+            metaPreviousClose = null,
+            metaChartPreviousClose = 180.0
+        )
+        assertEquals("True yesterday close must be 290.0, never 6-month-old 180.0", 290.0, resolved ?: 0.0, 1e-6)
+
+        // Verify negative percent formatting places minus before %
+        assertEquals("-%2,35", com.example.ui.BistFormatters.formatPercent(-2.35))
+        assertEquals("+%1,50", com.example.ui.BistFormatters.formatPercent(1.5))
+        assertEquals("%0,00", com.example.ui.BistFormatters.formatPercent(-0.001))
+    }
+
+    @Test
+    fun spkWarningsProfitLossAndBusinessDealsCorrelateIntoForecastAndVerdict() {
+        val baseTs = 1_700_000_000L
+        val candles = List(80) { i ->
+            val tight = i >= 60
+            val base = when {
+                i in 45..55 -> 111.5 - (i - 45) * 0.4
+                tight -> 103.5 + (i - 60) * 0.09
+                else -> 100.0 + sin(i * 0.45) * 5.0
+            }
+            val spread = if (tight) 0.55 else 2.8
+            val open = base - spread * 0.2
+            val close = base + spread * 0.35
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = open,
+                high = close + spread * 0.35,
+                low = open - spread * 0.35,
+                close = close,
+                volume = if (tight) 8_500_000L + (i - 60) * 250_000L else 4_500_000L
+            )
+        }
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val healthyLast = last.copy(
+            open = prev.close * 1.001,
+            low = prev.close * 0.997,
+            close = prev.close * 1.018,
+            high = prev.close * 1.020,
+            volume = 14_000_000L
+        )
+        val analysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "ASELS", name = "Aselsan", bistTier = "BIST 30"),
+            candles = candles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED,
+            benchmark20dReturnPct = 0.5,
+            benchmarkDailyChangePct = 0.1
+        )
+
+        val dealAndProfitNews = listOf(
+            com.example.model.MarketNewsItem(
+                title = "ASELS 120 milyon dolarlık yeni iş ilişkisi ve sözleşme imzaladı",
+                source = "KAP",
+                publishedLabel = "10 Dec 09:30",
+                link = "",
+                scope = com.example.model.NewsScope.COMPANY,
+                sentiment = com.example.model.NewsSentiment.POSITIVE
+            ),
+            com.example.model.MarketNewsItem(
+                title = "ASELS güçlü bilanço ile net kârını artırdı",
+                source = "Bloomberg HT",
+                publishedLabel = "10 Dec 09:00",
+                link = "",
+                scope = com.example.model.NewsScope.COMPANY,
+                sentiment = com.example.model.NewsSentiment.POSITIVE
+            )
+        )
+        val strongFund = com.example.data.MarketNewsEngine.evaluateCompanyFundamentals(
+            stockInfo = testStock.copy(symbol = "ASELS", name = "Aselsan", bistTier = "BIST 30"),
+            currentPrice = analysis.currentPrice,
+            fiftyTwoWeekHigh = analysis.currentPrice * 1.30,
+            fiftyTwoWeekLow = analysis.currentPrice * 0.72,
+            trailingPe = 11.2,
+            priceToBook = 1.6,
+            marketCapTl = 350_000_000_000.0,
+            dividendYieldPct = 1.5,
+            profitMarginPct = 21.0,
+            returnOnEquityPct = 32.0,
+            analystTargetPrice = analysis.currentPrice * 1.28,
+            companyNews = dealAndProfitNews,
+            macro = null,
+            netIncomeTl = 18_500_000_000.0,
+            totalRevenueTl = 88_000_000_000.0,
+            revenueGrowthPct = 34.0,
+            earningsGrowthPct = 42.0,
+            ebitdaMarginPct = 26.0,
+            debtToEquity = 38.0
+        )
+
+        val spkWarnLossNews = listOf(
+            com.example.model.MarketNewsItem(
+                title = "SPK ve VBTS kapsamında hisseye brüt takas ve kredili işlem yasağı tedbiri getirildi",
+                source = "KAP",
+                publishedLabel = "10 Dec 09:30",
+                link = "",
+                scope = com.example.model.NewsScope.COMPANY,
+                sentiment = com.example.model.NewsSentiment.NEGATIVE
+            ),
+            com.example.model.MarketNewsItem(
+                title = "Şirket son çeyrek bilançosunda net zarar açıkladı",
+                source = "KAP",
+                publishedLabel = "10 Dec 09:00",
+                link = "",
+                scope = com.example.model.NewsScope.COMPANY,
+                sentiment = com.example.model.NewsSentiment.NEGATIVE
+            )
+        )
+        val riskyFund = com.example.data.MarketNewsEngine.evaluateCompanyFundamentals(
+            stockInfo = testStock.copy(symbol = "RISKY", name = "Riskli Şirket", bistTier = "Ana Pazar"),
+            currentPrice = analysis.currentPrice,
+            fiftyTwoWeekHigh = analysis.currentPrice * 1.15,
+            fiftyTwoWeekLow = analysis.currentPrice * 0.60,
+            trailingPe = -8.0,
+            priceToBook = 5.5,
+            marketCapTl = 5_000_000_000.0,
+            dividendYieldPct = null,
+            profitMarginPct = -12.0,
+            returnOnEquityPct = -6.0,
+            analystTargetPrice = null,
+            companyNews = spkWarnLossNews,
+            macro = null,
+            netIncomeTl = -950_000_000.0,
+            totalRevenueTl = 4_000_000_000.0,
+            revenueGrowthPct = -18.0,
+            earningsGrowthPct = -45.0,
+            ebitdaMarginPct = -4.0,
+            debtToEquity = 240.0
+        )
+
+        assertTrue("Strong company must have active business deals score >= 60", strongFund.businessDealsScore >= 60)
+        assertTrue("Strong company must not be flagged net loss", !strongFund.isNetLossCompany)
+        assertTrue("Risky company must flag SPK warning", riskyFund.hasSpkWarning)
+        assertTrue("Risky company must flag net loss", riskyFund.isNetLossCompany)
+
+        val strongReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, null, strongFund, null)
+        val riskyReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, null, riskyFund, null)
+
+        assertTrue("Profitable company with deals must outscore SPK-warned loss company", strongReport.masterScore > riskyReport.masterScore + 20)
+        assertEquals("SPK-warned company must trigger HIGH_RISK_AVOID", com.example.model.MasterVerdict.HIGH_RISK_AVOID, riskyReport.verdict)
+        assertTrue("Strong forecast expected move must be positive", strongReport.forecastExpectedMovePct > 0.0)
+        assertTrue("SPK-warned forecast expected move must be negative", riskyReport.forecastExpectedMovePct < 0.0)
+        assertTrue("Correlation note must mention SPK/KAP and Bilanço", strongReport.fundamentalCorrelationNote?.contains("SPK/KAP") == true)
+
+        // UpsideOpportunityEngine must exclude SPK-warned stocks
+        val oppEval = com.example.data.UpsideOpportunityEngine.evaluate(
+            analyses = listOf(analysis.copy(symbol = "RISKY")),
+            masterReports = emptyMap(),
+            depths = emptyMap(),
+            fundamentalsBySymbol = mapOf("RISKY" to riskyFund),
+            macro = null,
+            minUpsidePct = 2.0,
+            requireStabilityConfirmation = false
+        )
+        assertTrue("SPK-warned company must be excluded from upside opportunities", oppEval.opportunities.isEmpty())
+    }
 }
+
 
 
 

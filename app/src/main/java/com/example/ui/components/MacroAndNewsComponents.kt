@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CompanyFundamentals
+import com.example.model.DisclosureCategory
 import com.example.model.MacroAndNewsSnapshot
 import com.example.model.MacroQuote
 import com.example.model.MarketNewsItem
@@ -346,7 +347,7 @@ fun CompanyAndNewsIntelCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "Şirket Bilgileri & Haberler",
+                        text = "SPK/KAP, Bilanço & İş Anlaşmaları",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -354,7 +355,7 @@ fun CompanyAndNewsIntelCard(
                         text = fundamentals?.let {
                             val exp = if (it.isExporter) " • Döviz/İhracat Gelirli" else ""
                             "${it.sector.label} • ${it.bistTier}$exp"
-                        } ?: "$symbol şirket ve haber verileri yükleniyor...",
+                        } ?: "$symbol SPK, bilanço ve iş anlaşması verileri yükleniyor...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -383,9 +384,55 @@ fun CompanyAndNewsIntelCard(
 
         val data = fundamentals ?: return
 
+        // 3-Pillar SPK/KAP • Kâr/Zarar • İş Anlaşmaları Summary Tiles
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("company_spk_financial_deals_grid"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val spkColor = when {
+                data.hasSpkWarning || data.spkKapScore < 42 -> marketColors.bearish
+                data.spkKapScore >= 58 -> marketColors.bullish
+                else -> marketColors.neutral
+            }
+            val finColor = when {
+                data.isNetLossCompany || data.financialHealthScore < 42 -> marketColors.bearish
+                data.financialHealthScore >= 60 -> marketColors.bullish
+                else -> marketColors.neutral
+            }
+            val dealColor = when {
+                data.businessDealsScore >= 58 -> marketColors.bullish
+                data.businessDealsScore < 42 -> marketColors.bearish
+                else -> marketColors.neutral
+            }
+            FundamentalPillarTile(
+                title = "SPK / KAP",
+                score = data.spkKapScore,
+                status = data.spkStatusLabel,
+                accent = spkColor,
+                modifier = Modifier.weight(1f)
+            )
+            FundamentalPillarTile(
+                title = "Kâr / Zarar",
+                score = data.financialHealthScore,
+                status = data.profitLossStatusLabel,
+                accent = finColor,
+                modifier = Modifier.weight(1f)
+            )
+            FundamentalPillarTile(
+                title = "İş Anlaşması",
+                score = data.businessDealsScore,
+                status = data.businessDealsSummary,
+                accent = dealColor,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         // 52-Week Range Bar
         if (data.fiftyTwoWeekLow != null && data.fiftyTwoWeekHigh != null && data.fiftyTwoWeekPositionPct != null) {
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -433,19 +480,40 @@ fun CompanyAndNewsIntelCard(
             }
         }
 
-        // Optional Fundamental Multiples Chips (when returned by Yahoo quoteSummary)
+        // Real Financial Statement & Valuation Pills (when returned by Yahoo quoteSummary)
         val metricPills = buildList {
+            data.netIncomeTl?.let {
+                add((if (it >= 0.0) "Net Kâr" else "Net Zarar") to BistFormatters.formatSignedCompactTl(it))
+            }
+            data.totalRevenueTl?.takeIf { it > 0.0 }?.let {
+                add("Hasılat" to BistFormatters.formatCompactTl(it))
+            }
+            data.earningsGrowthPct?.let {
+                add("Kâr Büyümesi" to BistFormatters.formatPercent(it))
+            }
+            data.revenueGrowthPct?.let {
+                add("Gelir Büyümesi" to BistFormatters.formatPercent(it))
+            }
+            data.profitMarginPct?.let {
+                add("Net Marj" to BistFormatters.formatPercent(it, includeSign = false))
+            }
+            data.ebitdaMarginPct?.let {
+                add("FAVÖK Marjı" to BistFormatters.formatPercent(it, includeSign = false))
+            }
             data.trailingPe?.takeIf { it > 0.0 }?.let {
                 add("F/K" to "${String.format(Locale("tr", "TR"), "%.1f", it)}x")
             }
             data.priceToBook?.takeIf { it > 0.0 }?.let {
                 add("PD/DD" to "${String.format(Locale("tr", "TR"), "%.2f", it)}x")
             }
-            data.marketCapTl?.takeIf { it > 0.0 }?.let {
-                add("Piyasa Değeri" to BistFormatters.formatCompactTl(it))
-            }
             data.returnOnEquityPct?.let {
                 add("ROE" to "%${it.toInt()}")
+            }
+            data.debtToEquity?.takeIf { it >= 0.0 }?.let {
+                add("Borç/Özkaynak" to "${String.format(Locale("tr", "TR"), "%.0f", it)}%")
+            }
+            data.marketCapTl?.takeIf { it > 0.0 }?.let {
+                add("Piyasa Değeri" to BistFormatters.formatCompactTl(it))
             }
             data.dividendYieldPct?.takeIf { it > 0.0 }?.let {
                 add("Temettü" to "%${String.format(Locale("tr", "TR"), "%.1f", it)}")
@@ -531,14 +599,58 @@ fun CompanyAndNewsIntelCard(
                     .background(MaterialTheme.colorScheme.surfaceContainer)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                data.companyNews.take(5).forEachIndexed { idx, news ->
+                data.companyNews.take(6).forEachIndexed { idx, news ->
                     NewsHeadlineRow(news = news)
-                    if (idx < minOf(data.companyNews.size, 5) - 1) {
+                    if (idx < minOf(data.companyNews.size, 6) - 1) {
                         HorizontalDivider(color = marketColors.chartGrid)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FundamentalPillarTile(
+    title: String,
+    score: Int,
+    status: String,
+    accent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "$score",
+                style = NumericLabelStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                color = accent
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = status,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+            color = accent,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -613,6 +725,24 @@ private fun NewsHeadlineRow(news: MarketNewsItem) {
                         ),
                         color = badgeColor
                     )
+                }
+                if (news.category != DisclosureCategory.GENERAL) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = news.category.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = marketColors.emaFast,
+                            maxLines = 1
+                        )
+                    }
                 }
                 Text(
                     text = news.source,

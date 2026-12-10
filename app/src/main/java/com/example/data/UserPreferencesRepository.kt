@@ -25,7 +25,8 @@ data class UserSettings(
     val autoRefreshIntervalSec: Int = 15,
     val upsideAlertsEnabled: Boolean = true,
     val minUpsideAlertPct: Double = 2.0,
-    val requireStabilityConfirmation: Boolean = true
+    val requireStabilityConfirmation: Boolean = true,
+    val updateManifestUrl: String = AppUpdateChecker.DEFAULT_VERSION_JSON_URL
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -41,6 +42,7 @@ class UserPreferencesRepository(private val context: Context) {
         val MIN_UPSIDE_ALERT_PCT = doublePreferencesKey("min_upside_alert_pct")
         val REQUIRE_STABILITY_CONFIRMATION = booleanPreferencesKey("require_stability_confirmation")
         val ALERT_COOLDOWN_MAP = stringPreferencesKey("alert_cooldown_map")
+        val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
     }
 
     val settingsFlow: Flow<UserSettings> = context.bistDataStore.data.map { prefs ->
@@ -58,6 +60,9 @@ class UserPreferencesRepository(private val context: Context) {
         val upsideAlertsEnabled = prefs[Keys.UPSIDE_ALERTS_ENABLED] ?: true
         val minUpsideAlertPct = (prefs[Keys.MIN_UPSIDE_ALERT_PCT] ?: 2.0).coerceIn(2.0, 10.0)
         val requireStability = prefs[Keys.REQUIRE_STABILITY_CONFIRMATION] ?: true
+        val updateUrl = prefs[Keys.UPDATE_MANIFEST_URL]
+            ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+            ?: AppUpdateChecker.DEFAULT_VERSION_JSON_URL
         UserSettings(
             favoriteSymbols = favorites,
             riskProfile = profile,
@@ -66,7 +71,8 @@ class UserPreferencesRepository(private val context: Context) {
             autoRefreshIntervalSec = intervalSec,
             upsideAlertsEnabled = upsideAlertsEnabled,
             minUpsideAlertPct = minUpsideAlertPct,
-            requireStabilityConfirmation = requireStability
+            requireStabilityConfirmation = requireStability,
+            updateManifestUrl = updateUrl
         )
     }
 
@@ -163,6 +169,14 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun setRequireStabilityConfirmation(enabled: Boolean) {
         context.bistDataStore.edit { prefs ->
             prefs[Keys.REQUIRE_STABILITY_CONFIRMATION] = enabled
+        }
+    }
+
+    suspend fun setUpdateManifestUrl(url: String) {
+        val clean = url.trim().ifBlank { AppUpdateChecker.DEFAULT_VERSION_JSON_URL }
+        if (!clean.startsWith("https://", ignoreCase = true)) return
+        context.bistDataStore.edit { prefs ->
+            prefs[Keys.UPDATE_MANIFEST_URL] = clean
         }
     }
 }

@@ -157,6 +157,66 @@ fun UnifiedDecisionCard(
             )
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Correlated Realistic Forecast Strip (Technical + Depth + SPK/KAP + Bilanço + İş Anlaşmaları)
+        val forecastAccent = when {
+            report.forecastExpectedMovePct >= 1.5 -> marketColors.bullish
+            report.forecastExpectedMovePct <= -1.0 -> marketColors.bearish
+            else -> marketColors.neutral
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, forecastAccent.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+                .testTag("unified_forecast_strip")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "GERÇEKÇİ KORELASYONLU TAHMİN",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${report.forecastDirectionLabel} (${BistFormatters.formatPercent(report.forecastExpectedMovePct)})",
+                        style = NumericBodyStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = forecastAccent
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(forecastAccent.copy(alpha = 0.14f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Güven %${report.forecastConfidencePct}",
+                        style = NumericLabelStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                        color = forecastAccent
+                    )
+                }
+            }
+            report.fundamentalCorrelationNote?.let { note ->
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(12.dp))
 
         // 5-Pillar Live Score Bars

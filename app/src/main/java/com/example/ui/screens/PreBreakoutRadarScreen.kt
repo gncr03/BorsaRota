@@ -578,12 +578,22 @@ private fun DailyTopPickSpotlightCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Tight Daily Action Grid (refined with live depth walls when available)
+        // Tight Daily Action Grid (refined with live depth walls & fundamentals when available)
         val entryLow = master?.refinedEntryLow ?: daily.entryLow
         val entryHigh = master?.refinedEntryHigh ?: daily.entryHigh
         val target1 = master?.refinedTarget1 ?: daily.target1
         val stopLoss = master?.refinedStopLoss ?: daily.stopLoss
         val rr1 = master?.refinedRiskReward ?: daily.riskReward1
+        val liveTarget1Pct = if (active.currentPrice > 0.0) {
+            ((target1 - active.currentPrice) / active.currentPrice) * 100.0
+        } else {
+            daily.target1Pct
+        }
+        val liveStopPct = if (active.currentPrice > 0.0) {
+            ((stopLoss - active.currentPrice) / active.currentPrice) * 100.0
+        } else {
+            -daily.stopRiskPct
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -598,17 +608,60 @@ private fun DailyTopPickSpotlightCard(
             DailySpotTile(
                 label = "Günlük Hedef",
                 value = "${BistFormatters.formatPricePlain(target1)} ₺",
-                sub = "${BistFormatters.formatPercent(daily.target1Pct)} • R/Ö ${BistFormatters.formatRiskReward(rr1)}",
+                sub = "${BistFormatters.formatPercent(liveTarget1Pct)} • R/Ö ${BistFormatters.formatRiskReward(rr1)}",
                 accent = marketColors.neutral,
                 modifier = Modifier.weight(1f)
             )
             DailySpotTile(
                 label = "Sıkı Stop",
                 value = "${BistFormatters.formatPricePlain(stopLoss)} ₺",
-                sub = BistFormatters.formatPercent(-daily.stopRiskPct),
+                sub = BistFormatters.formatPercent(liveStopPct),
                 accent = marketColors.bearish,
                 modifier = Modifier.weight(0.85f)
             )
+        }
+
+        if (master != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val forecastAccent = when {
+                master.forecastExpectedMovePct >= 1.5 -> marketColors.bullish
+                master.forecastExpectedMovePct <= -1.0 -> marketColors.bearish
+                else -> marketColors.neutral
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Tahmin: ${master.forecastDirectionLabel} (${BistFormatters.formatPercent(master.forecastExpectedMovePct)})",
+                        style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Bold),
+                        color = forecastAccent
+                    )
+                    Text(
+                        text = "Güven %${master.forecastConfidencePct}",
+                        style = NumericLabelStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                master.fundamentalCorrelationNote?.let { note ->
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         if (liveDepth != null) {
@@ -831,8 +884,13 @@ private fun DailyCandidateCard(
             }
             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Günlük TP1", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val liveDailyTp1Pct = if (analysis.currentPrice > 0.0) {
+                    ((daily.target1 - analysis.currentPrice) / analysis.currentPrice) * 100.0
+                } else {
+                    daily.target1Pct
+                }
                 Text(
-                    text = "${BistFormatters.formatPricePlain(daily.target1)} (${BistFormatters.formatPercent(daily.target1Pct)})",
+                    text = "${BistFormatters.formatPricePlain(daily.target1)} (${BistFormatters.formatPercent(liveDailyTp1Pct)})",
                     style = NumericBodyStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                     color = marketColors.neutral
                 )
@@ -1069,8 +1127,13 @@ private fun PreBreakoutRadarCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val liveTp1Pct = if (analysis.currentPrice > 0.0) {
+                    ((plan.target1 - analysis.currentPrice) / analysis.currentPrice) * 100.0
+                } else {
+                    plan.upsideTp1Pct
+                }
                 Text(
-                    text = "${BistFormatters.formatPricePlain(plan.target1)} (${BistFormatters.formatPercent(plan.upsideTp1Pct)})",
+                    text = "${BistFormatters.formatPricePlain(plan.target1)} (${BistFormatters.formatPercent(liveTp1Pct)})",
                     style = NumericBodyStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
                     color = marketColors.neutral,
                     maxLines = 1

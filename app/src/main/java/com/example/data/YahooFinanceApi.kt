@@ -41,6 +41,8 @@ data class YahooChartMeta(
     @Json(name = "shortName") val shortName: String?,
     @Json(name = "currency") val currency: String?,
     @Json(name = "regularMarketPrice") val regularMarketPrice: Double?,
+    @Json(name = "regularMarketTime") val regularMarketTime: Long? = null,
+    @Json(name = "gmtoffset") val gmtOffset: Long? = null,
     @Json(name = "chartPreviousClose") val chartPreviousClose: Double?,
     @Json(name = "previousClose") val previousClose: Double?,
     @Json(name = "regularMarketDayHigh") val regularMarketDayHigh: Double?,

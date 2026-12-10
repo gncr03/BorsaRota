@@ -439,12 +439,13 @@ private fun UpsideOpportunityRow(
                 )
             }
             Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("TP1 / TP2", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("TP1 / TP2 ($upside2Label)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    text = "${BistFormatters.formatPricePlain(opportunity.target1)} ($upside2Label)",
+                    text = "${BistFormatters.formatPricePlain(opportunity.target1)} / ${BistFormatters.formatPricePlain(opportunity.target2)}",
                     style = NumericBodyStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                     color = marketColors.neutral,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Column(modifier = Modifier.weight(0.85f), horizontalAlignment = Alignment.End) {

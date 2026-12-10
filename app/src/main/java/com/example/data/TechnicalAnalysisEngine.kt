@@ -40,12 +40,30 @@ object TechnicalAnalysisEngine {
     ): StockAnalysis {
         require(candles.size >= 15) { "Teknik analiz için en az 15 mum verisi gereklidir." }
 
-        val closes = candles.map { it.close }
-        val latestCandle = candles.last()
-        val currentPrice = roundPrice(livePrice?.takeIf { it > 0.0 } ?: latestCandle.close)
+        val latestCandleRaw = candles.last()
+        val currentPrice = roundPrice(livePrice?.takeIf { it > 0.0 } ?: latestCandleRaw.close)
+
+        // Synchronize live price into the latest candle so RSI, MACD, EMA, Bollinger & MFI match live quote
+        val syncedCandles = if (livePrice != null && livePrice > 0.0 && abs(livePrice - latestCandleRaw.close) > 1e-6) {
+            candles.dropLast(1) + latestCandleRaw.copy(
+                close = currentPrice,
+                high = max(latestCandleRaw.high, currentPrice),
+                low = min(latestCandleRaw.low, currentPrice),
+                volume = if (timeframe == AnalysisTimeframe.SWING || timeframe == AnalysisTimeframe.MEDIUM) {
+                    max(latestCandleRaw.volume, liveVolumeMeta ?: 0L)
+                } else {
+                    latestCandleRaw.volume
+                }
+            )
+        } else {
+            candles
+        }
+
+        val closes = syncedCandles.map { it.close }
+        val latestCandle = syncedCandles.last()
         val prevClose = roundPrice(
             previousCloseMeta?.takeIf { it > 0.0 }
-                ?: candles.getOrNull(candles.size - 2)?.close
+                ?: BISTFallbackPrevClose(syncedCandles, timeframe)
                 ?: currentPrice
         )
         val changeAmount = roundPrice(currentPrice - prevClose)
@@ -62,17 +80,59 @@ object TechnicalAnalysisEngine {
         val rsi14 = calculateRsi14(closes)
         val macd = calculateMacd(closes)
         val bollinger = calculateBollingerBands(closes, 20, 2.0)
-        val atr14 = max(calculateAtr14(candles), currentPrice * 0.012)
+        val atr14 = max(calculateAtr14(syncedCandles), currentPrice * 0.012)
 
-        val avgVolume20 = candles.takeLast(min(20, candles.size))
-            .map { it.volume.toDouble() }
-            .average()
-            .coerceAtLeast(1.0)
-        val latestVolume = liveVolumeMeta?.takeIf { it > 0L } ?: latestCandle.volume
-        val volumeRatio = latestVolume / avgVolume20
+        // Timeframe-accurate day high/low, volume ratio, and 5-day flow
+        val intradayDayBars = if (timeframe == AnalysisTimeframe.SHORT_TERM) {
+            val latestDay = BistRepository.tradingDayKey(latestCandle.timestampSec)
+            syncedCandles.filter { BistRepository.tradingDayKey(it.timestampSec) == latestDay }
+        } else {
+            emptyList()
+        }
 
-        val effectiveDayHigh = roundPrice(dayHighMeta?.takeIf { it > 0.0 } ?: latestCandle.high)
-        val effectiveDayLow = roundPrice(dayLowMeta?.takeIf { it > 0.0 } ?: latestCandle.low)
+        val rawDayHigh = dayHighMeta?.takeIf { it > 0.0 }
+            ?: intradayDayBars.maxOfOrNull { it.high }
+            ?: latestCandle.high
+        val rawDayLow = dayLowMeta?.takeIf { it > 0.0 }
+            ?: intradayDayBars.minOfOrNull { it.low }
+            ?: latestCandle.low
+        val effectiveDayHigh = roundPrice(max(rawDayHigh, currentPrice))
+        val effectiveDayLow = roundPrice(min(rawDayLow, currentPrice))
+
+        val latestVolume = liveVolumeMeta?.takeIf { it > 0L }
+            ?: if (intradayDayBars.isNotEmpty()) intradayDayBars.sumOf { it.volume } else latestCandle.volume
+
+        val avgVolume20: Double
+        val volumeRatio: Double
+        when (timeframe) {
+            AnalysisTimeframe.SHORT_TERM -> {
+                // Aggregate intraday 15m bars by trading day so daily volume compares apples-to-apples
+                val dailyVols = syncedCandles
+                    .groupBy { BistRepository.tradingDayKey(it.timestampSec) }
+                    .values
+                    .map { bars -> bars.sumOf { it.volume }.toDouble() }
+                    .filter { it > 0.0 }
+                avgVolume20 = (dailyVols.takeLast(min(5, dailyVols.size)).average().takeIf { !it.isNaN() }
+                    ?: latestVolume.toDouble()).coerceAtLeast(1.0)
+                volumeRatio = (latestVolume / avgVolume20).coerceIn(0.05, 12.0)
+            }
+            AnalysisTimeframe.LONG_TERM -> {
+                // Compare this week's candle volume against 20-week average volume (not 1-day vs 1-week)
+                val nonZeroWeeks = syncedCandles.takeLast(min(20, syncedCandles.size))
+                    .map { it.volume.toDouble() }
+                    .filter { it > 0.0 }
+                avgVolume20 = (nonZeroWeeks.average().takeIf { !it.isNaN() } ?: 1.0).coerceAtLeast(1.0)
+                val weeklyVol = max(latestCandle.volume, liveVolumeMeta ?: 0L).toDouble()
+                volumeRatio = (weeklyVol / avgVolume20).coerceIn(0.05, 12.0)
+            }
+            else -> {
+                val nonZeroDays = syncedCandles.takeLast(min(20, syncedCandles.size))
+                    .map { it.volume.toDouble() }
+                    .filter { it > 0.0 }
+                avgVolume20 = (nonZeroDays.average().takeIf { !it.isNaN() } ?: 1.0).coerceAtLeast(1.0)
+                volumeRatio = (latestVolume / avgVolume20).coerceIn(0.05, 12.0)
+            }
+        }
 
         val typicalPriceLatest = (effectiveDayHigh + effectiveDayLow + currentPrice) / 3.0
         val turnoverTl = typicalPriceLatest * latestVolume.toDouble()
@@ -83,10 +143,14 @@ object TechnicalAnalysisEngine {
             previousClose = prevClose,
             turnoverTl = turnoverTl
         )
-        val fiveDayMoneyFlowTl = calculateMultiDayMoneyFlow(candles, days = 5)
-        val mfi14 = calculateMfi14(candles)
+        val fiveDayMoneyFlowTl = if (timeframe == AnalysisTimeframe.SHORT_TERM) {
+            calculateMultiDayMoneyFlow(syncedCandles, days = syncedCandles.size)
+        } else {
+            calculateMultiDayMoneyFlow(syncedCandles, days = 5)
+        }
+        val mfi14 = calculateMfi14(syncedCandles)
 
-        val levels = calculateSupportResistance(candles, currentPrice, atr14)
+        val levels = calculateSupportResistance(syncedCandles, currentPrice, atr14)
         val tradePlan = buildTradePlan(
             currentPrice = currentPrice,
             ema20 = ema20,
@@ -113,7 +177,7 @@ object TechnicalAnalysisEngine {
         )
 
         val preBreakout = computePreBreakoutSetup(
-            candles = candles,
+            candles = syncedCandles,
             closes = closes,
             currentPrice = currentPrice,
             changePercent = changePercent,
@@ -184,7 +248,7 @@ object TechnicalAnalysisEngine {
             netMoneyFlowTl = netMoneyFlowTl,
             fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
             mfi14 = mfi14,
-            candles = candles,
+            candles = syncedCandles,
             ema20Series = ema20Series,
             ema50Series = ema50Series,
             rsi14 = rsi14,
@@ -204,6 +268,19 @@ object TechnicalAnalysisEngine {
             dailySetup = dailySetup,
             summaryText = summaryText,
             lastUpdatedMillis = nowMillis
+        )
+    }
+
+    private fun BISTFallbackPrevClose(
+        candles: List<Candle>,
+        timeframe: AnalysisTimeframe
+    ): Double? {
+        return BistRepository.resolvePreviousTradingDayClose(
+            range = timeframe.yahooRange,
+            interval = timeframe.yahooInterval,
+            candles = candles,
+            metaPreviousClose = null,
+            metaChartPreviousClose = null
         )
     }
 

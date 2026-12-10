@@ -5,6 +5,7 @@ import com.example.model.BotPosition
 import com.example.model.BotStateSnapshot
 import com.example.model.BotTradeRecord
 import com.example.model.BreakoutStage
+import com.example.model.CompanyFundamentals
 import com.example.model.DailyVerdict
 import com.example.model.MacroAndNewsSnapshot
 import com.example.model.MarketDepthProfile
@@ -54,6 +55,7 @@ object MicroScalpBotEngine {
         masterReports: Map<String, MasterDecisionReport>,
         depths: Map<String, MarketDepthProfile>,
         macro: MacroAndNewsSnapshot?,
+        fundamentalsBySymbol: Map<String, CompanyFundamentals> = emptyMap(),
         nowMillis: Long = System.currentTimeMillis()
     ): BotTickOutcome {
         if (analyses.isEmpty()) return BotTickOutcome(snapshot)
@@ -133,6 +135,7 @@ object MicroScalpBotEngine {
                 analyses = analyses.values,
                 masterReports = masterReports,
                 depths = depths,
+                fundamentalsBySymbol = fundamentalsBySymbol,
                 macro = macro,
                 config = config,
                 excludedSymbols = openSymbols + recentlyClosedSymbols
@@ -256,6 +259,7 @@ object MicroScalpBotEngine {
         analyses: Collection<StockAnalysis>,
         masterReports: Map<String, MasterDecisionReport>,
         depths: Map<String, MarketDepthProfile>,
+        fundamentalsBySymbol: Map<String, CompanyFundamentals>,
         macro: MacroAndNewsSnapshot?,
         config: MicroBotConfig,
         excludedSymbols: Set<String>
@@ -269,12 +273,23 @@ object MicroScalpBotEngine {
             .filter { it.changePercent in -1.5..4.5 }
             .filter { it.rsi14 in 36.0..69.0 }
             .filter { it.preBreakout.stage != BreakoutStage.OVEREXTENDED && it.dailySetup.verdict != DailyVerdict.AVOID }
+            .filter { analysis ->
+                val fund = fundamentalsBySymbol[analysis.symbol]
+                fund == null || (!fund.hasSpkWarning && !(fund.isNetLossCompany && fund.financialHealthScore < 42))
+            }
             .map { analysis ->
-                val report = masterReports[analysis.symbol] ?: UnifiedAnalysisEngine.synthesize(
-                    analysis = analysis,
-                    depth = depths[analysis.symbol],
-                    macro = macro
-                )
+                val fund = fundamentalsBySymbol[analysis.symbol]
+                val cachedReport = masterReports[analysis.symbol]
+                val report = if (cachedReport != null && (fund == null || cachedReport.fundamentalIncluded)) {
+                    cachedReport
+                } else {
+                    UnifiedAnalysisEngine.synthesize(
+                        analysis = analysis,
+                        depth = depths[analysis.symbol],
+                        fundamentals = fund,
+                        macro = macro
+                    )
+                }
                 analysis to report
             }
             .filter { (analysis, report) ->

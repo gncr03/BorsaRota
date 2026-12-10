@@ -3,6 +3,8 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateInfo
 import com.example.data.BistRepository
 import com.example.data.BistStockCatalog
 import com.example.data.MarketIntelRepository
@@ -10,6 +12,7 @@ import com.example.data.MicroBotRepository
 import com.example.data.MicroScalpBotEngine
 import com.example.data.TechnicalAnalysisEngine
 import com.example.data.UnifiedAnalysisEngine
+import com.example.data.UpdateCheckResult
 import com.example.data.UpsideOpportunityEngine
 import com.example.data.UserPreferencesRepository
 import com.example.data.UserSettings
@@ -99,6 +102,7 @@ data class BistUiState(
     val detailPriceTickDirection: PriceTickDirection = PriceTickDirection.UNCHANGED,
     val detailLivePulseCount: Int = 0,
     val topPickDepths: Map<String, MarketDepthProfile> = emptyMap(),
+    val topPickFundamentals: Map<String, CompanyFundamentals> = emptyMap(),
     val topPickMasterReports: Map<String, MasterDecisionReport> = emptyMap(),
     val macroSnapshot: MacroAndNewsSnapshot? = null,
     val isMacroLoading: Boolean = false,
@@ -109,6 +113,9 @@ data class BistUiState(
     val hasNotificationPermission: Boolean = true,
     val lastNotificationStatusMessage: String? = null,
     val botState: BotStateSnapshot = BotStateSnapshot(),
+    val availableUpdate: AppUpdateInfo? = null,
+    val isCheckingUpdate: Boolean = false,
+    val updateStatusMessage: String? = null,
     val secondsUntilNextRefresh: Int = 15,
     val lastSyncedMillis: Long? = null
 ) {
@@ -258,6 +265,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             inMemoryCooldowns.putAll(preferences.getAlertCooldowns())
             val savedBot = botRepository.loadCurrent()
             _uiState.update { it.copy(botState = savedBot) }
+            val savedSettings = preferences.getCurrentSettings()
+            checkForAppUpdate(silent = true, urlOverride = savedSettings.updateManifestUrl)
         }
         viewModelScope.launch {
             preferences.settingsFlow.collect { newSettings ->
@@ -437,10 +446,12 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     val initialReports = state.topPickMasterReports.toMutableMap()
                     merged.values.forEach { st ->
                         val cachedDepth = state.topPickDepths[st.symbol]
-                        if (cachedDepth != null) {
+                        val cachedFund = state.topPickFundamentals[st.symbol]
+                        if (cachedDepth != null || cachedFund != null) {
                             initialReports[st.symbol] = UnifiedAnalysisEngine.synthesize(
                                 analysis = st,
                                 depth = cachedDepth,
+                                fundamentals = cachedFund,
                                 macro = state.macroSnapshot
                             )
                         }
@@ -512,9 +523,15 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         val refreshedTopReports = state.topPickMasterReports.toMutableMap()
-                        state.topPickDepths.forEach { (sym, dp) ->
+                        val enrichedSymbols = state.topPickDepths.keys + state.topPickFundamentals.keys
+                        enrichedSymbols.forEach { sym ->
                             state.analyses[sym]?.let { st ->
-                                refreshedTopReports[sym] = UnifiedAnalysisEngine.synthesize(st, dp, null, snapshot)
+                                refreshedTopReports[sym] = UnifiedAnalysisEngine.synthesize(
+                                    analysis = st,
+                                    depth = state.topPickDepths[sym],
+                                    fundamentals = state.topPickFundamentals[sym],
+                                    macro = snapshot
+                                )
                             }
                         }
                         state.copy(
@@ -542,42 +559,71 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun enrichTopPicksWithLiveDepth(forceRefresh: Boolean) {
-        val topSymbols = _uiState.value.topDailyPicks.map { it.symbol }
-        if (topSymbols.isEmpty()) return
+        val currentState = _uiState.value
+        val candidateSymbols = linkedSetOf<String>().apply {
+            addAll(currentState.topDailyPicks.map { it.symbol })
+            addAll(currentState.upsideOpportunities.take(3).map { it.symbol })
+        }.take(5)
+        if (candidateSymbols.isEmpty()) return
         topPickDepthJob?.cancel()
         topPickDepthJob = viewModelScope.launch {
-            val livePairs = coroutineScope {
-                topSymbols.map { sym ->
+            val macroSnapshot = _uiState.value.macroSnapshot
+            val analysesSnapshot = _uiState.value.analyses
+            val (livePairs, fundPairs) = coroutineScope {
+                val depthDeferred = candidateSymbols.map { sym ->
                     async {
                         sym to repository.fetchLiveQuoteAndDepth(sym, forceRefresh).getOrNull()
                     }
-                }.awaitAll()
+                }
+                val fundDeferred = candidateSymbols.map { sym ->
+                    async {
+                        val priceHint = analysesSnapshot[sym]?.currentPrice ?: 0.0
+                        sym to intelRepository.fetchCompanyFundamentals(
+                            rawSymbol = sym,
+                            currentPrice = priceHint,
+                            macro = macroSnapshot,
+                            forceRefresh = false
+                        ).getOrNull()
+                    }
+                }
+                depthDeferred.awaitAll() to fundDeferred.awaitAll()
             }
             val now = System.currentTimeMillis()
             _uiState.update { state ->
                 val updatedAnalyses = state.analyses.toMutableMap()
                 val updatedDepths = state.topPickDepths.toMutableMap()
+                val updatedFundamentals = state.topPickFundamentals.toMutableMap()
                 val updatedReports = state.topPickMasterReports.toMutableMap()
 
+                fundPairs.forEach { (sym, fund) ->
+                    if (fund != null) {
+                        updatedFundamentals[sym] = fund
+                    }
+                }
                 livePairs.forEach { (sym, live) ->
                     if (live != null) {
                         updatedDepths[sym] = live.depth
                         val existing = updatedAnalyses[sym]
                         if (existing != null) {
-                            val patched = patchAnalysisWithLiveTick(existing, live)
-                            updatedAnalyses[sym] = patched
-                            updatedReports[sym] = UnifiedAnalysisEngine.synthesize(
-                                analysis = patched,
-                                depth = live.depth,
-                                fundamentals = null,
-                                macro = state.macroSnapshot
-                            )
+                            updatedAnalyses[sym] = patchAnalysisWithLiveTick(existing, live)
                         }
+                    }
+                }
+                candidateSymbols.forEach { sym ->
+                    val latestAnalysis = updatedAnalyses[sym]
+                    if (latestAnalysis != null) {
+                        updatedReports[sym] = UnifiedAnalysisEngine.synthesize(
+                            analysis = latestAnalysis,
+                            depth = updatedDepths[sym],
+                            fundamentals = updatedFundamentals[sym],
+                            macro = state.macroSnapshot
+                        )
                     }
                 }
                 state.copy(
                     analyses = updatedAnalyses,
                     topPickDepths = updatedDepths,
+                    topPickFundamentals = updatedFundamentals,
                     topPickMasterReports = updatedReports,
                     lastSyncedMillis = now
                 )
@@ -592,9 +638,11 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val existingSwing = _uiState.value.analyses[clean]
         val existingDepth = _uiState.value.topPickDepths[clean]
             ?: _uiState.value.detailDepth?.takeIf { it.symbol == clean }
+        val existingFundamentals = _uiState.value.topPickFundamentals[clean]
+            ?: _uiState.value.detailFundamentals?.takeIf { it.symbol == clean }
         val macro = _uiState.value.macroSnapshot
         val initialMaster = existingSwing?.let {
-            UnifiedAnalysisEngine.synthesize(it, existingDepth, null, macro)
+            UnifiedAnalysisEngine.synthesize(it, existingDepth, existingFundamentals, macro)
         }
         detailTickCounter = 0
         _uiState.update {
@@ -605,7 +653,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 detailError = null,
                 detailDepth = existingDepth,
                 detailDepthError = null,
-                detailFundamentals = if (it.detailFundamentals?.symbol == clean) it.detailFundamentals else null,
+                detailFundamentals = existingFundamentals,
                 detailMasterReport = initialMaster,
                 detailPriceTickDirection = PriceTickDirection.UNCHANGED,
                 secondsUntilNextRefresh = minOf(it.settings.autoRefreshIntervalSec, 5)
@@ -683,8 +731,14 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     state.copy(
                         detailFundamentals = fund,
+                        topPickFundamentals = state.topPickFundamentals + (symbol to fund),
                         isFundamentalsLoading = false,
-                        detailMasterReport = master ?: state.detailMasterReport
+                        detailMasterReport = master ?: state.detailMasterReport,
+                        topPickMasterReports = if (master != null) {
+                            state.topPickMasterReports + (symbol to master)
+                        } else {
+                            state.topPickMasterReports
+                        }
                     )
                 }
             }.onFailure {
@@ -774,10 +828,20 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val prevClose = live.previousClose?.takeIf { it > 0.0 } ?: existing.previousClose
         val diff = TechnicalAnalysisEngine.roundPrice(newPrice - prevClose)
         val pct = if (prevClose > 0.0) ((newPrice - prevClose) / prevClose) * 100.0 else existing.changePercent
-        val newHigh = maxOf(existing.dayHigh, live.dayHigh ?: newPrice, newPrice)
-        val newLow = minOf(existing.dayLow, live.dayLow ?: newPrice, newPrice)
+        val newHigh = live.dayHigh?.takeIf { it > 0.0 }?.let { maxOf(it, newPrice) }
+            ?: maxOf(existing.dayHigh, newPrice)
+        val newLow = live.dayLow?.takeIf { it > 0.0 }?.let { minOf(it, newPrice) }
+            ?: minOf(existing.dayLow, newPrice)
         val newVol = live.liveVolume?.takeIf { it > 0L } ?: existing.volume
-        val newTurnover = newPrice * newVol
+        val typicalPrice = (newHigh + newLow + newPrice) / 3.0
+        val newTurnover = typicalPrice * newVol
+        val newNetFlow = TechnicalAnalysisEngine.calculateSessionNetMoneyFlow(
+            high = newHigh,
+            low = newLow,
+            close = newPrice,
+            previousClose = prevClose,
+            turnoverTl = newTurnover
+        )
         return existing.copy(
             currentPrice = TechnicalAnalysisEngine.roundPrice(newPrice),
             previousClose = TechnicalAnalysisEngine.roundPrice(prevClose),
@@ -787,6 +851,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             dayLow = TechnicalAnalysisEngine.roundPrice(newLow),
             volume = newVol,
             turnoverTl = newTurnover,
+            netMoneyFlowTl = newNetFlow,
             lastUpdatedMillis = live.fetchedAtMillis
         )
     }
@@ -808,8 +873,22 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                 timeframe = timeframe,
                 riskProfile = profile,
                 forceRefresh = forceRefresh
-            ).onSuccess { analysis ->
+            ).onSuccess { rawAnalysis ->
                 _uiState.update { state ->
+                    // On weekly (LONG_TERM) view, preserve today's accurate daily previousClose & daily % change
+                    // from the SWING analysis so the header doesn't display a 1-week change as today's daily change.
+                    val swingRef = state.analyses[symbol]
+                    val analysis = if (timeframe == AnalysisTimeframe.LONG_TERM && swingRef != null && swingRef.previousClose > 0.0) {
+                        val dailyDiff = TechnicalAnalysisEngine.roundPrice(rawAnalysis.currentPrice - swingRef.previousClose)
+                        val dailyPct = ((rawAnalysis.currentPrice - swingRef.previousClose) / swingRef.previousClose) * 100.0
+                        rawAnalysis.copy(
+                            previousClose = swingRef.previousClose,
+                            changeAmount = dailyDiff,
+                            changePercent = dailyPct
+                        )
+                    } else {
+                        rawAnalysis
+                    }
                     val updatedMap = if (timeframe == AnalysisTimeframe.SWING) {
                         state.analyses + (analysis.symbol to analysis)
                     } else {
@@ -818,6 +897,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     val activeDepth = state.detailDepth?.takeIf { it.symbol == symbol }
                         ?: state.topPickDepths[symbol]
                     val activeFundamentals = state.detailFundamentals?.takeIf { it.symbol == symbol }
+                        ?: state.topPickFundamentals[symbol]
                     val master = UnifiedAnalysisEngine.synthesize(
                         analysis = analysis,
                         depth = activeDepth,
@@ -957,7 +1037,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.analyses.isEmpty()) return
 
-        val fundamentalsMap = state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap()
+        val fundamentalsMap = state.topPickFundamentals +
+            (state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
         val now = System.currentTimeMillis()
         val result = UpsideOpportunityEngine.evaluate(
             analyses = state.analyses.values,
@@ -1074,18 +1155,78 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         refreshMarket(forceRefresh = true)
     }
 
+    fun checkForAppUpdate(silent: Boolean = false, urlOverride: String? = null) {
+        if (_uiState.value.isCheckingUpdate) return
+        val targetUrl = urlOverride ?: _uiState.value.settings.updateManifestUrl
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isCheckingUpdate = true, updateStatusMessage = null) }
+            }
+            when (val result = AppUpdateChecker.checkForUpdate(manifestUrl = targetUrl)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = result.info,
+                            updateStatusMessage = "Yeni sürüm bulundu: ${result.info.latestVersionName} (Kod ${result.info.latestVersionCode})"
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else "Uygulamanız güncel (v${result.currentVersionName} • Kod ${result.currentVersionCode})."
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = if (silent) it.updateStatusMessage else result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(availableUpdate = null) }
+    }
+
+    fun setUpdateManifestUrl(url: String) {
+        val clean = url.trim().ifBlank { AppUpdateChecker.DEFAULT_VERSION_JSON_URL }
+        if (!clean.startsWith("https://", ignoreCase = true)) {
+            _uiState.update {
+                it.copy(updateStatusMessage = "Adres https:// ile başlamalıdır.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            preferences.setUpdateManifestUrl(clean)
+            _uiState.update {
+                it.copy(updateStatusMessage = "version.json adresi kaydedildi.")
+            }
+        }
+    }
+
     private fun tickMicroBot() {
         val state = _uiState.value
         if (state.analyses.isEmpty()) return
         val bot = state.botState
         if (!bot.config.isRunning && bot.openPositions.isEmpty()) return
 
+        val fundamentalsMap = state.topPickFundamentals +
+            (state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
         val outcome = MicroScalpBotEngine.processLiveTick(
             snapshot = bot,
             analyses = state.analyses,
             masterReports = state.topPickMasterReports,
             depths = state.topPickDepths,
-            macro = state.macroSnapshot
+            macro = state.macroSnapshot,
+            fundamentalsBySymbol = fundamentalsMap
         )
         if (outcome.snapshot != bot) {
             _uiState.update { it.copy(botState = outcome.snapshot) }

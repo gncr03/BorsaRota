@@ -29,13 +29,14 @@ object BistFormatters {
     }
 
     fun formatPercent(value: Double, includeSign: Boolean = true): String {
+        val cleaned = if (kotlin.math.abs(value) < 0.005) 0.0 else value
         val sign = when {
-            !includeSign -> ""
-            value > 0.0 -> "+"
+            cleaned < 0.0 -> "-"
+            includeSign && cleaned > 0.0 -> "+"
             else -> ""
         }
         val df = DecimalFormat("0.00", symbols)
-        return "$sign%${df.format(value)}"
+        return "$sign%${df.format(kotlin.math.abs(cleaned))}"
     }
 
     fun formatRiskReward(value: Double): String {

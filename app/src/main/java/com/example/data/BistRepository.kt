@@ -47,8 +47,8 @@ class BistRepository(
                 val response = fetchRawChart("XU100.IS", "3mo", "1d", forceRefresh)
                 val last = response.candles.lastOrNull()
                     ?: error("BIST 100 verisi boş döndü.")
-                val price = response.livePrice ?: last.close
-                val prevClose = response.previousClose
+                val price = response.livePrice?.takeIf { it > 0.0 } ?: last.close
+                val prevClose = response.previousClose?.takeIf { it > 0.0 }
                     ?: response.candles.getOrNull(response.candles.size - 2)?.close
                     ?: price
                 if (response.candles.size >= 21) {
@@ -261,7 +261,7 @@ class BistRepository(
         val closes = quote.close.orEmpty()
         val volumes = quote.volume.orEmpty()
 
-        val candles = ArrayList<Candle>(timestamps.size)
+        val rawCandles = ArrayList<Candle>(timestamps.size)
         for (i in timestamps.indices) {
             val close = closes.getOrNull(i) ?: continue
             val open = opens.getOrNull(i) ?: close
@@ -269,7 +269,7 @@ class BistRepository(
             val low = lows.getOrNull(i) ?: minOf(open, close)
             val vol = volumes.getOrNull(i) ?: 0L
             if (close > 0.0 && high >= low) {
-                candles.add(
+                rawCandles.add(
                     Candle(
                         timestampSec = timestamps[i],
                         open = open,
@@ -283,11 +283,28 @@ class BistRepository(
         }
 
         val meta = result.meta
+        val gmtOffsetSec = meta?.gmtOffset ?: DEFAULT_BIST_GMT_OFFSET_SEC
+        val candles = if (interval == "1d") {
+            deduplicateDailyCandles(rawCandles, gmtOffsetSec)
+        } else {
+            rawCandles
+        }
+
+        val resolvedPrevClose = resolvePreviousTradingDayClose(
+            range = range,
+            interval = interval,
+            candles = candles,
+            metaPreviousClose = meta?.previousClose,
+            metaChartPreviousClose = meta?.chartPreviousClose,
+            regularMarketTimeSec = meta?.regularMarketTime,
+            gmtOffsetSec = gmtOffsetSec
+        )
+
         val fresh = CachedChart(
             fetchedAtMillis = now,
             longName = meta?.longName ?: meta?.shortName,
             livePrice = meta?.regularMarketPrice,
-            previousClose = meta?.previousClose ?: meta?.chartPreviousClose,
+            previousClose = resolvedPrevClose,
             dayHigh = meta?.regularMarketDayHigh,
             dayLow = meta?.regularMarketDayLow,
             liveVolume = meta?.regularMarketVolume,
@@ -295,5 +312,108 @@ class BistRepository(
         )
         chartCache[key] = fresh
         return fresh
+    }
+
+    companion object {
+        private const val DEFAULT_BIST_GMT_OFFSET_SEC = 3L * 3600L // Europe/Istanbul UTC+3
+
+        fun tradingDayKey(timestampSec: Long, gmtOffsetSec: Long = DEFAULT_BIST_GMT_OFFSET_SEC): Long {
+            return Math.floorDiv(timestampSec + gmtOffsetSec, 86_400L)
+        }
+
+        /**
+         * Yahoo Finance daily charts occasionally append a duplicate trailing bar for the
+         * current trading session. Merge candles sharing the same local exchange calendar day
+         * so indicators and previousClose never count today twice.
+         */
+        fun deduplicateDailyCandles(
+            candles: List<Candle>,
+            gmtOffsetSec: Long = DEFAULT_BIST_GMT_OFFSET_SEC
+        ): List<Candle> {
+            if (candles.size <= 1) return candles
+            val merged = ArrayList<Candle>(candles.size)
+            for (c in candles) {
+                val prev = merged.lastOrNull()
+                if (prev != null && tradingDayKey(prev.timestampSec, gmtOffsetSec) == tradingDayKey(c.timestampSec, gmtOffsetSec)) {
+                    merged[merged.lastIndex] = Candle(
+                        timestampSec = maxOf(prev.timestampSec, c.timestampSec),
+                        open = prev.open,
+                        high = maxOf(prev.high, c.high),
+                        low = minOf(prev.low, c.low),
+                        close = c.close,
+                        volume = maxOf(prev.volume, c.volume)
+                    )
+                } else {
+                    merged.add(c)
+                }
+            }
+            return merged
+        }
+
+        /**
+         * Resolves the TRUE previous trading session's closing price.
+         *
+         * CRITICAL: Yahoo Finance `v8/finance/chart` sets `meta.previousClose` to null on
+         * multi-day/multi-month ranges (`5d`, `3mo`, `6mo`, `1y`, `2y`) and sets
+         * `meta.chartPreviousClose` to the close BEFORE the start of the entire chart range
+         * (e.g., 6 months ago!). Using `chartPreviousClose` on multi-day ranges produces
+         * wildly inaccurate daily change percentages.
+         */
+        fun resolvePreviousTradingDayClose(
+            range: String,
+            interval: String,
+            candles: List<Candle>,
+            metaPreviousClose: Double?,
+            metaChartPreviousClose: Double?,
+            regularMarketTimeSec: Long? = null,
+            gmtOffsetSec: Long = DEFAULT_BIST_GMT_OFFSET_SEC
+        ): Double? {
+            if (metaPreviousClose != null && metaPreviousClose > 0.0) {
+                return metaPreviousClose
+            }
+
+            // Only on a 1-day chart does chartPreviousClose actually represent yesterday's close
+            if (range.equals("1d", ignoreCase = true) && metaChartPreviousClose != null && metaChartPreviousClose > 0.0) {
+                return metaChartPreviousClose
+            }
+
+            if (candles.isEmpty()) {
+                return metaChartPreviousClose?.takeIf { it > 0.0 }
+            }
+
+            if (interval == "1d") {
+                val lastDay = tradingDayKey(candles.last().timestampSec, gmtOffsetSec)
+                val marketDay = regularMarketTimeSec?.let { tradingDayKey(it, gmtOffsetSec) }
+                // If live market time has rolled into a new day before the daily bar was appended,
+                // candles.last() is yesterday's closing bar.
+                if (marketDay != null && marketDay > lastDay) {
+                    return candles.last().close
+                }
+                for (i in candles.size - 2 downTo 0) {
+                    if (tradingDayKey(candles[i].timestampSec, gmtOffsetSec) < lastDay) {
+                        return candles[i].close
+                    }
+                }
+                return candles.getOrNull(candles.size - 2)?.close
+                    ?: metaChartPreviousClose?.takeIf { it > 0.0 }
+            }
+
+            if (interval.endsWith("m") || interval.endsWith("h")) {
+                val latestDay = maxOf(
+                    tradingDayKey(candles.last().timestampSec, gmtOffsetSec),
+                    regularMarketTimeSec?.let { tradingDayKey(it, gmtOffsetSec) } ?: Long.MIN_VALUE
+                )
+                for (i in candles.size - 1 downTo 0) {
+                    if (tradingDayKey(candles[i].timestampSec, gmtOffsetSec) < latestDay) {
+                        return candles[i].close
+                    }
+                }
+                return metaChartPreviousClose?.takeIf { it > 0.0 } ?: candles.first().open
+            }
+
+            // Weekly / monthly fallback: previous completed bar close
+            return candles.getOrNull(candles.size - 2)?.close
+                ?: metaChartPreviousClose?.takeIf { it > 0.0 }
+        }
     }
 }

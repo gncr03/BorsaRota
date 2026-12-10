@@ -22,24 +22,33 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.UserSettings
 import com.example.model.RiskProfile
 import com.example.ui.theme.LocalMarketColors
@@ -50,6 +59,8 @@ fun StrategyScreen(
     settings: UserSettings,
     hasNotificationPermission: Boolean,
     notificationStatusMessage: String?,
+    isCheckingUpdate: Boolean,
+    updateStatusMessage: String?,
     onSelectRiskProfile: (RiskProfile) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleAutoRefresh: (Boolean) -> Unit,
@@ -58,6 +69,8 @@ fun StrategyScreen(
     onSelectMinUpsideAlertPct: (Double) -> Unit,
     onToggleStabilityConfirmation: (Boolean) -> Unit,
     onSendTestNotification: () -> Unit,
+    onSaveUpdateManifestUrl: (String) -> Unit,
+    onCheckUpdateNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -420,6 +433,109 @@ fun StrategyScreen(
                     onCheckedChange = onToggleDarkTheme,
                     modifier = Modifier.testTag("theme_dark_switch")
                 )
+            }
+        }
+
+        item(key = "app_update_card") {
+            var draftUrl by remember(settings.updateManifestUrl) { mutableStateOf(settings.updateManifestUrl) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = null,
+                        tint = marketColors.emaFast,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Uygulama Sürüm Kontrolü (BorsaRota)",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Mevcut sürüm: v${BuildConfig.VERSION_NAME} (Kod: ${BuildConfig.VERSION_CODE})",
+                            style = NumericLabelStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = draftUrl,
+                    onValueChange = { draftUrl = it },
+                    label = { Text("version.json Adresi (HTTPS)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("update_manifest_url_input")
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSaveUpdateManifestUrl(draftUrl) },
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .testTag("save_update_url_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Kaydet")
+                    }
+                    Button(
+                        onClick = {
+                            if (draftUrl.trim() != settings.updateManifestUrl) {
+                                onSaveUpdateManifestUrl(draftUrl)
+                            }
+                            onCheckUpdateNow()
+                        },
+                        enabled = !isCheckingUpdate,
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .testTag("check_update_now_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = marketColors.bullishContainer,
+                            contentColor = marketColors.bullish
+                        )
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = marketColors.bullish
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = "Güncellemeyi Kontrol Et",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
+                if (!updateStatusMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = updateStatusMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = marketColors.bullish
+                    )
+                }
             }
         }
 

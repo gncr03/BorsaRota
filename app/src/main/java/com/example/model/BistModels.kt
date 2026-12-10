@@ -307,6 +307,10 @@ data class MasterDecisionReport(
     val vwapPrice: Double?,
     val pocPrice: Double?,
     val buyerPressurePct: Double?,
+    val forecastDirectionLabel: String = "Yatay / Seçici",
+    val forecastExpectedMovePct: Double = 0.0,
+    val forecastConfidencePct: Int = 55,
+    val fundamentalCorrelationNote: String? = null,
     val keyConfirmations: List<String>,
     val riskWarnings: List<String>,
     val actionBriefing: String
@@ -324,6 +328,13 @@ enum class NewsScope(val label: String) {
     COMPANY("Şirket")
 }
 
+enum class DisclosureCategory(val label: String) {
+    GENERAL("Genel Haber"),
+    SPK_KAP_REPORT("SPK / KAP Raporu"),
+    PROFIT_LOSS("Bilanço / Kâr-Zarar"),
+    BUSINESS_DEAL("İş Anlaşması / İhale")
+}
+
 data class MarketNewsItem(
     val title: String,
     val source: String,
@@ -331,7 +342,8 @@ data class MarketNewsItem(
     val link: String,
     val scope: NewsScope,
     val sentiment: NewsSentiment,
-    val matchedKeywords: List<String> = emptyList()
+    val matchedKeywords: List<String> = emptyList(),
+    val category: DisclosureCategory = DisclosureCategory.GENERAL
 )
 
 data class MacroQuote(
@@ -381,6 +393,22 @@ data class CompanyFundamentals(
     val profitMarginPct: Double?,
     val returnOnEquityPct: Double?,
     val analystTargetPrice: Double?,
+    val netIncomeTl: Double? = null,
+    val totalRevenueTl: Double? = null,
+    val revenueGrowthPct: Double? = null,
+    val earningsGrowthPct: Double? = null,
+    val ebitdaMarginPct: Double? = null,
+    val debtToEquity: Double? = null,
+    val spkKapScore: Int = 50,
+    val spkStatusLabel: String = "SPK/KAP Nötr",
+    val hasSpkWarning: Boolean = false,
+    val financialHealthScore: Int = 50,
+    val profitLossStatusLabel: String = "Bilanço Verisi Sınırlı",
+    val isNetLossCompany: Boolean = false,
+    val businessDealsScore: Int = 50,
+    val businessDealsSummary: String = "Yeni iş anlaşması bildirimi yok",
+    val spkKapReports: List<MarketNewsItem> = emptyList(),
+    val businessDealNews: List<MarketNewsItem> = emptyList(),
     val companyNews: List<MarketNewsItem>,
     val companyNewsScore: Int,
     val fundamentalScore: Int,

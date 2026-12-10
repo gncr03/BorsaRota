@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -30,6 +31,8 @@ import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -39,6 +42,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -148,6 +152,51 @@ class MainActivity : ComponentActivity() {
                         requestPermissionOrAction { viewModel.sendTestNotification() }
                     }
                 )
+
+                val pendingUpdate = uiState.availableUpdate
+                if (pendingUpdate != null) {
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissUpdateDialog() },
+                        title = { Text("Yeni Güncelleme Var") },
+                        text = {
+                            Column {
+                                Text(
+                                    text = "Mevcut sürüm: v${pendingUpdate.currentVersionName} (${pendingUpdate.currentVersionCode})\nYeni sürüm: ${pendingUpdate.latestVersionName} (${pendingUpdate.latestVersionCode})",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (!pendingUpdate.changelog.isNullOrBlank()) {
+                                    Text(
+                                        text = "\n${pendingUpdate.changelog}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdate.openUrl)).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    runCatching { startActivity(openIntent) }
+                                    viewModel.dismissUpdateDialog()
+                                },
+                                modifier = Modifier.testTag("update_now_button")
+                            ) {
+                                Text("Şimdi Güncelle")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { viewModel.dismissUpdateDialog() },
+                                modifier = Modifier.testTag("update_later_button")
+                            ) {
+                                Text("Daha Sonra")
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -384,6 +433,8 @@ private fun MainContentHost(
                     settings = uiState.settings,
                     hasNotificationPermission = uiState.hasNotificationPermission,
                     notificationStatusMessage = uiState.lastNotificationStatusMessage,
+                    isCheckingUpdate = uiState.isCheckingUpdate,
+                    updateStatusMessage = uiState.updateStatusMessage,
                     onSelectRiskProfile = viewModel::setRiskProfile,
                     onToggleDarkTheme = viewModel::setDarkTheme,
                     onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,
@@ -392,6 +443,8 @@ private fun MainContentHost(
                     onSelectMinUpsideAlertPct = viewModel::setMinUpsideAlertPct,
                     onToggleStabilityConfirmation = viewModel::setRequireStabilityConfirmation,
                     onSendTestNotification = onRequestPermissionOrSendTest,
+                    onSaveUpdateManifestUrl = viewModel::setUpdateManifestUrl,
+                    onCheckUpdateNow = { viewModel.checkForAppUpdate(silent = false) },
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
  *
  * Applies:
  * 1) Strict upside threshold (min >= 2% or >= 3%+ target potential from live price)
- * 2) Multi-pillar consensus & anti-chase guards (never triggers on overextended +6% spikes or weak liquidity)
+ * 2) Multi-pillar consensus, SPK/KAP + profit-loss guards, & anti-chase filters
  * 3) Temporal hysteresis / EMA score smoothing across live scans to prevent noisy single-tick signal flips
  */
 object UpsideOpportunityEngine {
@@ -55,16 +55,25 @@ object UpsideOpportunityEngine {
 
             val depth = depths[analysis.symbol]
             val fundamentals = fundamentalsBySymbol[analysis.symbol]
-            val report = masterReports[analysis.symbol]
-                ?: UnifiedAnalysisEngine.synthesize(
+            val cachedReport = masterReports[analysis.symbol]
+            val report = if (cachedReport != null && (fundamentals == null || cachedReport.fundamentalIncluded)) {
+                cachedReport
+            } else {
+                UnifiedAnalysisEngine.synthesize(
                     analysis = analysis,
                     depth = depth,
                     fundamentals = fundamentals,
                     macro = macro
                 )
+            }
 
-            // Guard 1: Anti-chase & avoid high-risk setups
-            val isChasedOrRisky = report.verdict == MasterVerdict.HIGH_RISK_AVOID ||
+            // Guard 1: Anti-chase, SPK/VBTS regulatory warning, severe net-loss, & high-risk setups
+            val isFundamentalRisky = fundamentals != null && (
+                fundamentals.hasSpkWarning ||
+                    (fundamentals.isNetLossCompany && fundamentals.financialHealthScore < 42)
+                )
+            val isChasedOrRisky = isFundamentalRisky ||
+                report.verdict == MasterVerdict.HIGH_RISK_AVOID ||
                 analysis.preBreakout.stage == BreakoutStage.OVEREXTENDED ||
                 analysis.dailySetup.verdict == DailyVerdict.AVOID ||
                 analysis.changePercent >= 6.0 ||
@@ -109,7 +118,6 @@ object UpsideOpportunityEngine {
             val nextConsecutive = if (rawQualifies) {
                 (prev?.consecutiveStrongScans ?: 0) + 1
             } else if (prev != null && report.masterScore >= 54 && !isChasedOrRisky) {
-                // Soft decay instead of abrupt wipe on a single minor 1-point tick dip
                 (prev.consecutiveStrongScans - 1).coerceAtLeast(0)
             } else {
                 0
@@ -131,6 +139,10 @@ object UpsideOpportunityEngine {
             if (analysis.turnoverTl >= 150_000_000.0) stability += 5.0
             if (report.depthIncluded && (report.buyerPressurePct ?: 50.0) >= 54.0) stability += 4.0
             if (report.refinedRiskReward >= 1.8) stability += 4.0
+            if (fundamentals != null) {
+                if (fundamentals.financialHealthScore >= 64 && !fundamentals.isNetLossCompany) stability += 4.0
+                if (fundamentals.businessDealsScore >= 60) stability += 4.0
+            }
             val stabilityScore = stability.roundToInt().coerceIn(10, 98)
 
             val grade = when {
@@ -142,7 +154,6 @@ object UpsideOpportunityEngine {
                 else -> StabilityGrade.EMERGING
             }
 
-            // When stability filter is active, suppress noisy weak emerging signals
             if (requireStabilityConfirmation &&
                 grade == StabilityGrade.EMERGING &&
                 report.masterScore < 66
@@ -153,6 +164,7 @@ object UpsideOpportunityEngine {
             val reasonSummary = buildReasonSummary(
                 analysis = analysis,
                 report = report,
+                fundamentals = fundamentals,
                 upsideTp1Pct = upsideTp1Pct,
                 alignedPillars = alignedPillars,
                 totalPillars = activePillars
@@ -198,9 +210,6 @@ object UpsideOpportunityEngine {
         )
     }
 
-    /**
-     * Filters opportunities eligible for push notification dispatch given per-symbol cooldowns.
-     */
     fun filterNotifyEligible(
         opportunities: List<UpsideOpportunity>,
         lastNotifiedAtBySymbol: Map<String, Long>,
@@ -221,14 +230,19 @@ object UpsideOpportunityEngine {
     private fun buildReasonSummary(
         analysis: StockAnalysis,
         report: MasterDecisionReport,
+        fundamentals: CompanyFundamentals?,
         upsideTp1Pct: Double,
         alignedPillars: Int,
         totalPillars: Int
     ): String {
         val parts = mutableListOf<String>()
-        parts += "Hedef +${String.format(Locale("tr", "TR"), "%.1f", upsideTp1Pct)}%"
+        parts += "Hedef +%${String.format(Locale("tr", "TR"), "%.1f", upsideTp1Pct)}"
         parts += "$alignedPillars/$totalPillars katman uyumlu"
-        if (analysis.preBreakout.isSqueezeActive) {
+        if (fundamentals != null && fundamentals.businessDealsScore >= 60) {
+            parts += "Yeni iş anlaşması"
+        } else if (fundamentals != null && fundamentals.financialHealthScore >= 65 && !fundamentals.isNetLossCompany) {
+            parts += "Kârlı bilanço"
+        } else if (analysis.preBreakout.isSqueezeActive) {
             parts += "Bollinger sıkışması"
         } else if (analysis.netMoneyFlowTl > 0.0) {
             parts += "Net para girişi"
