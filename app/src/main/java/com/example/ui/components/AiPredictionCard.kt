@@ -123,12 +123,12 @@ fun AiStockPredictionCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "Yapay Zeka AL / SAT Tahmini",
+                        text = "Yapay Zeka Analiz Girdisi",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "$symbol için tüm canlı verilerle kurumsal AI analizi",
+                        text = "$symbol için tüm canlı veriler üstteki Nihai Karara aktarılır",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -230,13 +230,13 @@ private fun AiSingleStockResultContent(prediction: AiStockPrediction) {
     val marketColors = LocalMarketColors.current
     val (accent, container) = aiActionColors(prediction.action)
 
-    // Primary AI Verdict Banner
+    // AI Input Metrics Card (feeds the single top Nihai Karar; never displays a separate competing verdict badge)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(container)
-            .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, marketColors.cardBorder, RoundedCornerShape(16.dp))
             .padding(14.dp)
     ) {
         Row(
@@ -244,22 +244,22 @@ private fun AiSingleStockResultContent(prediction: AiStockPrediction) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "AI KARARI",
+                    text = "AI KATMAN GİRDİSİ",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = accent
+                    color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = prediction.action.label,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = accent
+                    text = "Üstteki tek Nihai Karara dahil edildi",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
                     text = "Güven %${prediction.confidencePct}",
-                    style = NumericTitleStyle.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                    style = NumericTitleStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -303,21 +303,23 @@ private fun AiSingleStockResultContent(prediction: AiStockPrediction) {
 
     Spacer(modifier = Modifier.height(12.dp))
 
-    // Tactical Entry / Targets / Stop Grid
+    // Tactical Entry / Targets / Stop Grid (context-aware for Buy vs Sell verdicts)
+    val isBearishVerdict = prediction.action == AiTradeAction.SELL ||
+        prediction.action == AiTradeAction.STRONG_SELL
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AiLevelTile(
-            label = "AI Giriş Bandı",
+            label = if (isBearishVerdict) "Alt Destek / İzleme" else "AI Giriş Bandı",
             value = "${BistFormatters.formatPricePlain(prediction.entryLow)}–${BistFormatters.formatPricePlain(prediction.entryHigh)}",
-            accent = marketColors.bullish,
+            accent = if (isBearishVerdict) marketColors.neutral else marketColors.bullish,
             modifier = Modifier.weight(1.15f)
         )
         AiLevelTile(
-            label = "1. Hedef",
+            label = if (isBearishVerdict) "Tepki Direnci 1" else "1. Hedef",
             value = "${BistFormatters.formatPricePlain(prediction.target1)} ₺",
-            accent = marketColors.neutral,
+            accent = if (isBearishVerdict) marketColors.bearish else marketColors.neutral,
             modifier = Modifier.weight(0.95f)
         )
     }
@@ -327,13 +329,13 @@ private fun AiSingleStockResultContent(prediction: AiStockPrediction) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         AiLevelTile(
-            label = "2. Hedef",
+            label = if (isBearishVerdict) "Ana Direnç / Satış" else "2. Hedef",
             value = "${BistFormatters.formatPricePlain(prediction.target2)} ₺",
-            accent = marketColors.emaFast,
+            accent = if (isBearishVerdict) marketColors.bearish else marketColors.emaFast,
             modifier = Modifier.weight(1.15f)
         )
         AiLevelTile(
-            label = "Stop-Loss",
+            label = if (isBearishVerdict) "Kritik Destek / Stop" else "Stop-Loss",
             value = "${BistFormatters.formatPricePlain(prediction.stopLoss)} ₺",
             accent = marketColors.bearish,
             modifier = Modifier.weight(0.95f)

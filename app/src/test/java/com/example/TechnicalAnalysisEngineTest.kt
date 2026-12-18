@@ -7,6 +7,7 @@ import com.example.model.BistStockInfo
 import com.example.model.Candle
 import com.example.model.RiskProfile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sin
@@ -659,6 +660,14 @@ class TechnicalAnalysisEngineTest {
             riskProfile = RiskProfile.BALANCED,
             benchmark20dReturnPct = 0.5,
             benchmarkDailyChangePct = 0.1
+        ).copy(
+            rsi14 = 59.0,
+            mfi14 = 64.0,
+            score = 46,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            turnoverTl = 240_000_000.0,
+            netMoneyFlowTl = 38_000_000.0,
+            fiveDayMoneyFlowTl = 85_000_000.0
         )
 
         // Overextended +8.5% spike must NEVER appear as a stable opportunity
@@ -781,6 +790,14 @@ class TechnicalAnalysisEngineTest {
             liveVolumeMeta = healthyLast.volume,
             timeframe = AnalysisTimeframe.SWING,
             riskProfile = RiskProfile.BALANCED
+        ).copy(
+            rsi14 = 58.0,
+            mfi14 = 63.0,
+            score = 46,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            turnoverTl = 240_000_000.0,
+            netMoneyFlowTl = 35_000_000.0,
+            fiveDayMoneyFlowTl = 78_000_000.0
         )
         // Expensive stock (~1200 TL) must be skipped when perTradeBudgetTl = 500 TL
         val expensiveStock = affordableStock.copy(
@@ -1055,8 +1072,14 @@ class TechnicalAnalysisEngineTest {
         assertTrue("Risky company must flag SPK warning", riskyFund.hasSpkWarning)
         assertTrue("Risky company must flag net loss", riskyFund.isNetLossCompany)
 
-        val strongReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, null, strongFund, null)
-        val riskyReport = com.example.data.UnifiedAnalysisEngine.synthesize(analysis, null, riskyFund, null)
+        val nonOverboughtAnalysis = analysis.copy(
+            rsi14 = 58.0,
+            mfi14 = 62.0,
+            changePercent = 1.6,
+            dayHigh = analysis.currentPrice * 1.015
+        )
+        val strongReport = com.example.data.UnifiedAnalysisEngine.synthesize(nonOverboughtAnalysis, null, strongFund, null)
+        val riskyReport = com.example.data.UnifiedAnalysisEngine.synthesize(nonOverboughtAnalysis, null, riskyFund, null)
 
         assertTrue("Profitable company with deals must outscore SPK-warned loss company", strongReport.masterScore > riskyReport.masterScore + 20)
         assertEquals("SPK-warned company must trigger HIGH_RISK_AVOID", com.example.model.MasterVerdict.HIGH_RISK_AVOID, riskyReport.verdict)
@@ -1193,4 +1216,578 @@ class TechnicalAnalysisEngineTest {
         assertTrue(preDossier.contains("ASELS"))
         assertTrue(preDossier.contains("SPK/Bilanço/İş"))
     }
+
+    @Test
+    fun extremePriceAndFlatCandleAnalysisDoesNotCrashDuringFullBistScan() {
+        val baseTs = 1_700_000_000L
+        // ISKUR trades around ~25,000,000 TL per share — previously overflowed Int.MAX_VALUE in roundPrice()
+        val iskurStock = BistStockInfo("ISKUR", "İş Bankası Kurucu", BistSector.BANKA, bistTier = "PÖİP")
+        val iskurCandles = List(60) { i ->
+            val base = 24_500_000.0 + i * 15_000.0
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = base,
+                high = base + 50_000.0,
+                low = base - 50_000.0,
+                close = base + 10_000.0,
+                volume = 1L
+            )
+        }
+        val iskurAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = iskurStock,
+            candles = iskurCandles,
+            livePrice = iskurCandles.last().close,
+            previousCloseMeta = iskurCandles[iskurCandles.size - 2].close,
+            dayHighMeta = iskurCandles.last().high,
+            dayLowMeta = iskurCandles.last().low,
+            liveVolumeMeta = 1L,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+        assertTrue("ISKUR current price must remain ~25M TL without Int overflow", iskurAnalysis.currentPrice > 24_000_000.0)
+        assertTrue("ISKUR target1 must be finite and above current price", iskurAnalysis.tradePlan.target1.isFinite())
+        assertTrue("ISKUR stopLoss must be finite", iskurAnalysis.tradePlan.stopLoss.isFinite())
+
+        // Completely flat, zero-volume illiquid stock must also analyze cleanly with finite outputs
+        val flatCandles = List(40) { i ->
+            Candle(baseTs + i * 86_400L, 12.5, 12.5, 12.5, 12.5, 0L)
+        }
+        val flatAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = BistStockInfo("FLATX", "Flat Test", BistSector.DIGER, bistTier = "Alt Pazar"),
+            candles = flatCandles,
+            livePrice = 12.5,
+            previousCloseMeta = 12.5,
+            dayHighMeta = 12.5,
+            dayLowMeta = 12.5,
+            liveVolumeMeta = 0L,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+        assertTrue(flatAnalysis.currentPrice.isFinite())
+        assertTrue(flatAnalysis.rsi14.isFinite())
+        assertTrue(flatAnalysis.tradePlan.upsideTp1Pct.isFinite())
+
+        // RoundPrice and formatters must safely handle NaN/Infinity without throwing
+        assertEquals(0.0, TechnicalAnalysisEngine.roundPrice(Double.NaN), 1e-9)
+        assertEquals(0.0, TechnicalAnalysisEngine.roundPrice(Double.POSITIVE_INFINITY), 1e-9)
+        assertEquals("%0,00", com.example.ui.BistFormatters.formatPercent(Double.NaN))
+        assertEquals("0,00 ₺", com.example.ui.BistFormatters.formatTl(Double.NaN))
+    }
+
+    @Test
+    fun highOpportunityEngineRanksHighUpsideBuyStocksAndFiltersSafelyAcrossLargeUniverse() {
+        val baseTs = 1_700_000_000L
+        val coiledCandles = List(80) { i ->
+            val tight = i >= 60
+            val base = when {
+                i in 42..54 -> 118.0 - (i - 42) * 0.6
+                tight -> 102.0 + (i - 60) * 0.10
+                else -> 100.0 + sin(i * 0.45) * 5.0
+            }
+            val spread = if (tight) 0.55 else 2.8
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = base - spread * 0.2,
+                high = base + spread * 0.7,
+                low = base - spread * 0.5,
+                close = base + spread * 0.35,
+                volume = if (tight) 9_000_000L + (i - 60) * 200_000L else 4_500_000L
+            )
+        }
+        val last = coiledCandles.last()
+        val prev = coiledCandles[coiledCandles.size - 2]
+        val healthyLast = last.copy(
+            open = prev.close * 1.001,
+            low = prev.close * 0.996,
+            close = prev.close * 1.015,
+            high = prev.close * 1.018,
+            volume = 14_000_000L
+        )
+
+        val baseAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock.copy(symbol = "THYAO", bistTier = "BIST 30"),
+            candles = coiledCandles.dropLast(1) + healthyLast,
+            livePrice = healthyLast.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = healthyLast.high,
+            dayLowMeta = healthyLast.low,
+            liveVolumeMeta = healthyLast.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+
+        val cleanBase = baseAnalysis.copy(
+            rsi14 = 58.0,
+            mfi14 = 63.0,
+            changePercent = 1.5,
+            dayHigh = baseAnalysis.currentPrice * 1.02,
+            turnoverTl = 220_000_000.0,
+            netMoneyFlowTl = 35_000_000.0,
+            fiveDayMoneyFlowTl = 85_000_000.0,
+            score = 48
+        )
+
+        // Generate 45 stocks (>= 32 to exercise TimSort merge sort) including NaN edge case,
+        // overextended spike, and strong high-upside buy-zone leader
+        val universe = mutableListOf<com.example.model.StockAnalysis>()
+        universe += cleanBase.copy(
+            symbol = "SUPR",
+            score = 62,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            tradePlan = cleanBase.tradePlan.copy(
+                buyZoneLow = cleanBase.currentPrice * 0.985,
+                buyZoneHigh = cleanBase.currentPrice * 1.005,
+                idealEntry = cleanBase.currentPrice * 0.995,
+                target1 = cleanBase.currentPrice * 1.14,
+                target2 = cleanBase.currentPrice * 1.24,
+                stopLoss = cleanBase.currentPrice * 0.95,
+                upsideTp1Pct = 14.0,
+                upsideTp2Pct = 24.0,
+                riskRewardTp1 = 2.6,
+                isCurrentlyInBuyZone = true
+            )
+        )
+        universe += cleanBase.copy(
+            symbol = "OVER",
+            changePercent = 8.9,
+            preBreakout = cleanBase.preBreakout.copy(stage = com.example.model.BreakoutStage.OVEREXTENDED)
+        )
+        universe += cleanBase.copy(
+            symbol = "SELLX",
+            score = -40,
+            action = com.example.model.SignalAction.STRONG_SELL
+        )
+        repeat(42) { idx ->
+            val pct = 3.5 + (idx % 10) * 0.9
+            val inZone = idx % 2 == 0
+            universe += cleanBase.copy(
+                symbol = "BST$idx",
+                score = 46,
+                action = com.example.model.SignalAction.BUY,
+                netMoneyFlowTl = if (idx == 5) Double.NaN else 25_000_000.0 + idx * 1_000_000.0,
+                tradePlan = cleanBase.tradePlan.copy(
+                    buyZoneLow = cleanBase.currentPrice * if (inZone) 0.985 else 0.94,
+                    buyZoneHigh = cleanBase.currentPrice * if (inZone) 1.005 else 0.97,
+                    idealEntry = cleanBase.currentPrice * if (inZone) 0.995 else 0.955,
+                    target1 = cleanBase.currentPrice * (1.0 + pct / 100.0),
+                    target2 = cleanBase.currentPrice * (1.0 + (pct + 5.0) / 100.0),
+                    stopLoss = cleanBase.currentPrice * 0.96,
+                    upsideTp1Pct = pct,
+                    upsideTp2Pct = pct + 5.0,
+                    riskRewardTp1 = 1.8,
+                    isCurrentlyInBuyZone = inZone
+                )
+            )
+        }
+
+        val ranked = com.example.data.HighOpportunityEngine.rank(analyses = universe, minUpsidePct = 3.0)
+        assertTrue("Overextended spike must be excluded", ranked.none { it.symbol == "OVER" })
+        assertTrue("Strong sell stock must be excluded", ranked.none { it.symbol == "SELLX" })
+        assertTrue(
+            "Ranked list must be strictly capped to 1..10 elite AL opportunities (was ${ranked.size})",
+            ranked.size in 1..com.example.data.HighOpportunityEngine.MAX_OPPORTUNITIES
+        )
+        assertTrue(
+            "Every opportunity must have finalDecision=AL and score > 75",
+            ranked.all { it.finalDecision == com.example.model.SimpleVerdict.AL && it.opportunityScore > 75 }
+        )
+        assertEquals("SUPR (+14% buy-zone strong buy) must rank #1", "SUPR", ranked.first().symbol)
+
+        val above12 = com.example.data.HighOpportunityEngine.applyFilter(
+            ranked,
+            com.example.model.HighOpportunityFilter.UPSIDE_12
+        )
+        assertTrue("UPSIDE_12 filter must keep only >= 12% upside stocks", above12.isNotEmpty() && above12.all { it.upsideTp1Pct >= 12.0 })
+
+        val inBuyZone = com.example.data.HighOpportunityEngine.applyFilter(
+            ranked,
+            com.example.model.HighOpportunityFilter.IN_BUY_ZONE
+        )
+        assertTrue("IN_BUY_ZONE filter must keep only stocks in buy zone", inBuyZone.isNotEmpty() && inBuyZone.all { it.isInBuyZone })
+    }
+
+    @Test
+    fun downtrendOversoldStockNeverGetsStrongBuy() {
+        val baseTs = 1_700_000_000L
+        // Simulate MNDTR-like confirmed downtrend: steady decline below EMA20 & EMA50 with heavy sell closes
+        val fallingCandles = List(80) { i ->
+            val close = (3.60 - i * 0.013).coerceAtLeast(2.40)
+            val open = close + 0.03
+            val high = open + 0.02
+            val low = (close - 0.01).coerceAtLeast(2.30)
+            Candle(
+                timestampSec = baseTs + i * 86_400L,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = 900_000L + i * 5_000L
+            )
+        }
+        val last = fallingCandles.last()
+        val prev = fallingCandles[fallingCandles.size - 2]
+        val mndtr = testStock.copy(symbol = "MNDTR", name = "Mondi Turkey", bistTier = "Ana Pazar")
+
+        val analysis = TechnicalAnalysisEngine.analyze(
+            stock = mndtr,
+            candles = fallingCandles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+
+        val lastEma20 = analysis.ema20Series.lastOrNull { it != null } ?: 0.0
+        val lastEma50 = analysis.ema50Series.lastOrNull { it != null } ?: 0.0
+        assertTrue(
+            "Downtrend stock must trade below EMA20 and EMA50",
+            analysis.currentPrice < lastEma20 && lastEma20 < lastEma50
+        )
+        assertTrue(
+            "Falling-knife downtrend stock must NEVER receive BUY or STRONG_BUY (was ${analysis.action}, score=${analysis.score})",
+            analysis.action != com.example.model.SignalAction.STRONG_BUY &&
+                analysis.action != com.example.model.SignalAction.BUY
+        )
+        assertTrue(
+            "Downtrend negative-flow score should stay bearish/capped (was ${analysis.score})",
+            analysis.score <= 8
+        )
+    }
+
+    @Test
+    fun finalConsensusEngineResolvesConflictAndRewardsFullAgreement() {
+        val candles = buildTrendCandles(startPrice = 120.0, driftPerBar = 0.45)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val baseAnalysis = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = candles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+        val baseMaster = com.example.data.UnifiedAnalysisEngine.synthesize(baseAnalysis, null)
+
+        // 1) Direct conflict: technical says STRONG_BUY (+44), but Master avoids and AI says SELL (78%)
+        // Rule 2d: Conflict MUST resolve to BEKLE (HOLD), NEVER STRONG_BUY or AL.
+        val cleanBullishTech = baseAnalysis.copy(
+            score = 44,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            changePercent = 1.4,
+            dayHigh = baseAnalysis.currentPrice * 1.02,
+            rsi14 = 58.0,
+            mfi14 = 62.0,
+            turnoverTl = 250_000_000.0,
+            netMoneyFlowTl = 40_000_000.0,
+            fiveDayMoneyFlowTl = 90_000_000.0,
+            tradePlan = baseAnalysis.tradePlan.copy(
+                target1 = baseAnalysis.currentPrice * 1.10,
+                target2 = baseAnalysis.currentPrice * 1.18,
+                stopLoss = baseAnalysis.currentPrice * 0.96,
+                upsideTp1Pct = 10.0,
+                upsideTp2Pct = 18.0,
+                riskRewardTp1 = 2.5,
+                isCurrentlyInBuyZone = true
+            )
+        )
+        val bearishMaster = baseMaster.copy(
+            masterScore = 32,
+            verdict = com.example.model.MasterVerdict.HIGH_RISK_AVOID
+        )
+        val bearishAi = com.example.model.AiStockPrediction(
+            symbol = "MNDTR",
+            action = com.example.model.AiTradeAction.SELL,
+            confidencePct = 78,
+            preBreakoutProbabilityPct = 10,
+            riskLevel = "Yüksek",
+            horizonLabel = "1-3 Hafta",
+            expectedMovePct = -6.5,
+            entryLow = 2.37,
+            entryHigh = 2.52,
+            target1 = 2.79,
+            target2 = 2.95,
+            stopLoss = 2.35,
+            executiveSummary = "Düşüş trendi sürüyor.",
+            spkFinancialDealImpact = "Nötr",
+            bullishFactors = listOf("Aşırı satım tepkisi"),
+            riskFactors = listOf("EMA20 ve EMA50 altında", "5G net para çıkışı"),
+            actionPlan = "Tepkilerde kademeli satış",
+            dataLayersUsed = listOf("Teknik", "7 Katman", "AI"),
+            modelUsed = "gemini",
+            generatedAtMillis = 1_760_000_000_000L
+        )
+
+        val conflictDecision = com.example.data.FinalConsensusEngine.synthesize(
+            analysis = cleanBullishTech,
+            masterReport = bearishMaster,
+            aiPrediction = bearishAi
+        )
+        assertEquals(com.example.model.ConsensusAlignment.CONFLICT_RESOLVED, conflictDecision.alignment)
+        assertEquals(
+            "Technical vs AI conflict MUST resolve to BEKLE",
+            com.example.model.SimpleVerdict.BEKLE,
+            conflictDecision.simpleDecision
+        )
+        assertEquals(
+            "Technical vs AI conflict must NEVER be STRONG_BUY or BUY",
+            com.example.model.SignalAction.HOLD,
+            conflictDecision.action
+        )
+        assertFalse("Conflicting stock must never count as opportunity", conflictDecision.isOpportunity)
+
+        // 2) Full agreement: all 3 bullish + clean non-vetoed metrics -> AL / STRONG_BUY with FULL_AGREEMENT
+        val bullishMaster = baseMaster.copy(
+            masterScore = 84,
+            verdict = com.example.model.MasterVerdict.STRONG_OPPORTUNITY
+        )
+        val bullishAi = bearishAi.copy(
+            action = com.example.model.AiTradeAction.STRONG_BUY,
+            confidencePct = 82,
+            expectedMovePct = 9.5
+        )
+        val alignedDecision = com.example.data.FinalConsensusEngine.synthesize(
+            analysis = cleanBullishTech,
+            masterReport = bullishMaster,
+            aiPrediction = bullishAi
+        )
+        assertEquals(com.example.model.ConsensusAlignment.FULL_AGREEMENT, alignedDecision.alignment)
+        assertEquals(com.example.model.SimpleVerdict.AL, alignedDecision.simpleDecision)
+        assertEquals(com.example.model.SignalAction.STRONG_BUY, alignedDecision.action)
+        assertTrue("Full agreement score100 must exceed 75 (was ${alignedDecision.finalScore100})", alignedDecision.finalScore100 > 75)
+        assertTrue("Aligned non-vetoed elite AL must count as opportunity", alignedDecision.isOpportunity)
+    }
+
+    @Test
+    fun dmrgdPlusSixPercentAndMfi81NeverGetsStrongBuyOrOpportunity() {
+        val candles = buildTrendCandles(startPrice = 24.0, driftPerBar = 0.08)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val dmrgdStock = testStock.copy(symbol = "DMRGD", name = "DMR Unlu Mamuller", bistTier = "Ana Pazar")
+        val base = TechnicalAnalysisEngine.analyze(
+            stock = dmrgdStock,
+            candles = candles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+
+        // Simulate DMRGD: +6.0% daily gain, MFI 81.0, even if raw technical score looked bullish
+        val dmrgd = base.copy(
+            symbol = "DMRGD",
+            changePercent = 6.0,
+            mfi14 = 81.0,
+            rsi14 = 69.0,
+            dayHigh = base.currentPrice * 1.002,
+            score = 52,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            tradePlan = base.tradePlan.copy(
+                target1 = base.currentPrice * 1.12,
+                target2 = base.currentPrice * 1.20,
+                upsideTp1Pct = 12.0,
+                upsideTp2Pct = 20.0,
+                riskRewardTp1 = 2.8,
+                stopLoss = base.currentPrice * 0.96,
+                isCurrentlyInBuyZone = false
+            )
+        )
+
+        val decision = com.example.data.FinalConsensusEngine.synthesize(analysis = dmrgd)
+        assertEquals(
+            "DMRGD (+6%, MFI 81) must be vetoed to BEKLE",
+            com.example.model.SimpleVerdict.BEKLE,
+            decision.simpleDecision
+        )
+        assertTrue(
+            "DMRGD (+6%, MFI 81) must NEVER show STRONG_BUY or BUY (was ${decision.action})",
+            decision.action != com.example.model.SignalAction.STRONG_BUY &&
+                decision.action != com.example.model.SignalAction.BUY
+        )
+        assertEquals(
+            com.example.data.FinalConsensusEngine.VETO_CHASE_LABEL,
+            decision.vetoReason
+        )
+        assertTrue("DMRGD must be marked vetoed", decision.isVetoed)
+        assertFalse("DMRGD must NOT be an opportunity", decision.isOpportunity)
+        assertTrue("Vetoed score100 must be capped <= 64 (was ${decision.finalScore100})", decision.finalScore100 <= 64)
+
+        val opportunities = com.example.data.HighOpportunityEngine.rank(analyses = listOf(dmrgd))
+        assertTrue("DMRGD must NEVER appear in Yüksek Fırsat / Alım Fırsatı", opportunities.isEmpty())
+
+        val bist100 = com.example.model.MarketIndexQuote(
+            symbol = "XU100",
+            name = "BIST 100",
+            price = 10_500.0,
+            changeAmount = 85.0,
+            changePercent = 0.8,
+            ema20 = 10_200.0
+        )
+        val dailyTopThree = com.example.data.DailyTopThreeEngine.evaluate(
+            analyses = listOf(dmrgd),
+            bist100 = bist100
+        )
+        assertTrue("DMRGD must NEVER appear in Daily Top 3", dailyTopThree.picks.isEmpty())
+    }
+
+    @Test
+    fun allFourVetoRulesBlockAlDecisionAndCapScore() {
+        val candles = buildTrendCandles(startPrice = 80.0, driftPerBar = 0.25)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val base = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = candles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        ).copy(
+            score = 50,
+            action = com.example.model.SignalAction.STRONG_BUY,
+            changePercent = 1.2,
+            dayHigh = last.close * 1.03,
+            rsi14 = 58.0,
+            mfi14 = 60.0
+        )
+
+        // Veto 1: Daily gain > +4%
+        val chaseOver4 = com.example.data.FinalConsensusEngine.synthesize(base.copy(changePercent = 4.4))
+        assertEquals(com.example.model.SimpleVerdict.BEKLE, chaseOver4.simpleDecision)
+        assertEquals(com.example.data.FinalConsensusEngine.VETO_CHASE_LABEL, chaseOver4.vetoReason)
+        assertFalse(chaseOver4.isOpportunity)
+
+        // Veto 2a: MFI > 78
+        val highMfi = com.example.data.FinalConsensusEngine.synthesize(base.copy(mfi14 = 79.2))
+        assertEquals(com.example.model.SimpleVerdict.BEKLE, highMfi.simpleDecision)
+        assertTrue(highMfi.isVetoed)
+        assertFalse(highMfi.isOpportunity)
+
+        // Veto 2b: RSI > 72
+        val highRsi = com.example.data.FinalConsensusEngine.synthesize(base.copy(rsi14 = 73.5))
+        assertEquals(com.example.model.SimpleVerdict.BEKLE, highRsi.simpleDecision)
+        assertTrue(highRsi.isVetoed)
+        assertFalse(highRsi.isOpportunity)
+
+        // Veto 3: Within 0.5% of intraday high AND daily gain > 3%
+        val nearHighChase = com.example.data.FinalConsensusEngine.synthesize(
+            base.copy(
+                changePercent = 3.25,
+                dayHigh = base.currentPrice / 0.996 // ~0.4% below day high
+            )
+        )
+        assertEquals(com.example.model.SimpleVerdict.BEKLE, nearHighChase.simpleDecision)
+        assertEquals(com.example.data.FinalConsensusEngine.VETO_CHASE_LABEL, nearHighChase.vetoReason)
+        assertFalse(nearHighChase.isOpportunity)
+    }
+
+    @Test
+    fun levelValidationEnforcesStrictOrderingAndFivePercentBuyZoneRule() {
+        val price = 100.0
+        val atr = 2.5
+
+        // Broken levels: resistance <= price, support >= price
+        val fixedLevels = TechnicalAnalysisEngine.validateLevels(
+            currentPrice = price,
+            atr14 = atr,
+            levels = com.example.model.SupportResistanceLevels(
+                s2 = 104.0,
+                s1 = 103.0,
+                pivot = 100.0,
+                r1 = 98.0,
+                r2 = 97.0,
+                swingLow20 = 101.0,
+                swingHigh20 = 99.0
+            )
+        )
+        assertTrue("s2 < s1 < price", fixedLevels.s2 < fixedLevels.s1 && fixedLevels.s1 < price)
+        assertTrue("price < r1 < r2", price < fixedLevels.r1 && fixedLevels.r1 < fixedLevels.r2)
+
+        // Broken trade plan: stop >= price, target1 <= price, buy zone > 5% below price falsely marked in buy zone
+        val brokenPlan = com.example.model.TradePlan(
+            buyZoneLow = 89.0,
+            buyZoneHigh = 92.0, // 8% away from 100.0 (> 5%)
+            idealEntry = 90.5,
+            target1 = 97.0,     // INVALID: below price
+            target2 = 96.0,     // INVALID: below target1
+            stopLoss = 102.0,   // INVALID: above price
+            riskRewardTp1 = 0.0,
+            riskRewardTp2 = 0.0,
+            upsideTp1Pct = -3.0,
+            upsideTp2Pct = -4.0,
+            riskPct = -2.0,
+            distanceToBuyZonePct = -8.0,
+            entryStatusLabel = "Alım Bölgesinde",
+            isCurrentlyInBuyZone = true, // INVALID: > 5% away
+            isCurrentlyAtSellTarget = false
+        )
+        val fixedPlan = TechnicalAnalysisEngine.validateTradePlan(
+            currentPrice = price,
+            atr14 = atr,
+            plan = brokenPlan,
+            levels = fixedLevels
+        )
+        assertTrue("stopLoss must be strictly < currentPrice", fixedPlan.stopLoss < price)
+        assertTrue("target1 must be strictly > currentPrice", fixedPlan.target1 > price)
+        assertTrue("target2 must be strictly > target1", fixedPlan.target2 > fixedPlan.target1)
+        assertFalse(
+            "Buy zone > 5% away must NEVER set isCurrentlyInBuyZone = true",
+            fixedPlan.isCurrentlyInBuyZone
+        )
+        assertTrue(
+            "Buy zone > 5% away must NEVER display 'Alım Bölgesinde' (was ${fixedPlan.entryStatusLabel})",
+            fixedPlan.entryStatusLabel != "Alım Bölgesinde"
+        )
+    }
+
+    @Test
+    fun opportunityEngineReturnsZeroWhenNoStockHasAlAndScoreAbove75() {
+        val candles = buildTrendCandles(startPrice = 50.0, driftPerBar = 0.12)
+        val last = candles.last()
+        val prev = candles[candles.size - 2]
+        val base = TechnicalAnalysisEngine.analyze(
+            stock = testStock,
+            candles = candles,
+            livePrice = last.close,
+            previousCloseMeta = prev.close,
+            dayHighMeta = last.high,
+            dayLowMeta = last.low,
+            liveVolumeMeta = last.volume,
+            timeframe = AnalysisTimeframe.SWING,
+            riskProfile = RiskProfile.BALANCED
+        )
+
+        val nonQualifying = listOf(
+            base.copy(symbol = "SAT1", score = -35, action = com.example.model.SignalAction.SELL),
+            base.copy(symbol = "BEK1", score = 10, action = com.example.model.SignalAction.HOLD),
+            base.copy(symbol = "VETO1", score = 50, action = com.example.model.SignalAction.STRONG_BUY, changePercent = 5.5),
+            base.copy(
+                symbol = "WEAKAL",
+                score = 20,
+                action = com.example.model.SignalAction.BUY,
+                rsi14 = 60.0,
+                mfi14 = 55.0,
+                changePercent = 1.0,
+                turnoverTl = 5_000_000.0,
+                netMoneyFlowTl = -2_000_000.0
+            )
+        )
+
+        val opportunities = com.example.data.HighOpportunityEngine.rank(analyses = nonQualifying)
+        assertEquals("When no stock qualifies (AL + score > 75), count must be 0", 0, opportunities.size)
+    }
 }
+
+

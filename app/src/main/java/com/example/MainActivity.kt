@@ -384,6 +384,8 @@ private fun MainContentHost(
                 MainTab.RADAR -> PreBreakoutRadarScreen(
                     uiState = uiState,
                     onSelectFilter = viewModel::selectRadarFilter,
+                    onSelectHighOpportunityFilter = viewModel::selectHighOpportunityFilter,
+                    onToggleFavorite = viewModel::toggleFavorite,
                     onOpenStock = viewModel::openStockDetail,
                     onRefresh = { viewModel.refreshMarket(forceRefresh = true) },
                     onRefreshMacroNews = { viewModel.refreshMacroNews() },
@@ -437,10 +439,12 @@ private fun MainContentHost(
 
                 MainTab.STRATEGY -> StrategyScreen(
                     settings = uiState.settings,
+                    dailyPickJournal = uiState.dailyPickJournal,
                     hasNotificationPermission = uiState.hasNotificationPermission,
                     notificationStatusMessage = uiState.lastNotificationStatusMessage,
                     isCheckingUpdate = uiState.isCheckingUpdate,
                     updateStatusMessage = uiState.updateStatusMessage,
+                    onOpenStock = viewModel::openStockDetail,
                     onSelectRiskProfile = viewModel::setRiskProfile,
                     onToggleDarkTheme = viewModel::setDarkTheme,
                     onToggleAutoRefresh = viewModel::setAutoRefreshEnabled,

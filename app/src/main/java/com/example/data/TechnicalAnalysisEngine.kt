@@ -38,14 +38,21 @@ object TechnicalAnalysisEngine {
         benchmarkDailyChangePct: Double? = null,
         nowMillis: Long = System.currentTimeMillis()
     ): StockAnalysis {
-        require(candles.size >= 15) { "Teknik analiz için en az 15 mum verisi gereklidir." }
+        val validCandles = candles.filter { c ->
+            c.close.isFinite() && c.close > 0.0 &&
+                c.open.isFinite() && c.open > 0.0 &&
+                c.high.isFinite() && c.low.isFinite() &&
+                c.high >= c.low
+        }
+        require(validCandles.size >= 15) { "Teknik analiz için en az 15 mum verisi gereklidir." }
 
-        val latestCandleRaw = candles.last()
-        val currentPrice = roundPrice(livePrice?.takeIf { it > 0.0 } ?: latestCandleRaw.close)
+        val latestCandleRaw = validCandles.last()
+        val safeLivePrice = livePrice?.takeIf { it.isFinite() && it > 0.0 }
+        val currentPrice = roundPrice(safeLivePrice ?: latestCandleRaw.close).coerceAtLeast(0.01)
 
         // Synchronize live price into the latest candle so RSI, MACD, EMA, Bollinger & MFI match live quote
-        val syncedCandles = if (livePrice != null && livePrice > 0.0 && abs(livePrice - latestCandleRaw.close) > 1e-6) {
-            candles.dropLast(1) + latestCandleRaw.copy(
+        val syncedCandles = if (safeLivePrice != null && abs(safeLivePrice - latestCandleRaw.close) > 1e-6) {
+            validCandles.dropLast(1) + latestCandleRaw.copy(
                 close = currentPrice,
                 high = max(latestCandleRaw.high, currentPrice),
                 low = min(latestCandleRaw.low, currentPrice),
@@ -56,7 +63,7 @@ object TechnicalAnalysisEngine {
                 }
             )
         } else {
-            candles
+            validCandles
         }
 
         val closes = syncedCandles.map { it.close }
@@ -150,19 +157,30 @@ object TechnicalAnalysisEngine {
         }
         val mfi14 = calculateMfi14(syncedCandles)
 
-        val levels = calculateSupportResistance(syncedCandles, currentPrice, atr14)
-        val tradePlan = buildTradePlan(
+        val levels = validateLevels(
             currentPrice = currentPrice,
-            ema20 = ema20,
-            ema50 = ema50,
-            bollinger = bollinger,
+            atr14 = atr14,
+            levels = calculateSupportResistance(syncedCandles, currentPrice, atr14)
+        )
+        val tradePlan = validateTradePlan(
+            currentPrice = currentPrice,
             atr14 = atr14,
             levels = levels,
+            plan = buildTradePlan(
+                currentPrice = currentPrice,
+                ema20 = ema20,
+                ema50 = ema50,
+                bollinger = bollinger,
+                atr14 = atr14,
+                levels = levels,
+                riskProfile = riskProfile
+            ),
             riskProfile = riskProfile
         )
 
         val indicatorBreakdown = buildIndicatorsAndScore(
             currentPrice = currentPrice,
+            dayHigh = effectiveDayHigh,
             ema20 = ema20,
             ema50 = ema50,
             ema200 = ema200,
@@ -173,6 +191,8 @@ object TechnicalAnalysisEngine {
             atr14 = atr14,
             volumeRatio = volumeRatio,
             changePercent = changePercent,
+            netMoneyFlowTl = netMoneyFlowTl,
+            fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
             tradePlan = tradePlan
         )
 
@@ -195,26 +215,30 @@ object TechnicalAnalysisEngine {
             benchmark20dReturnPct = benchmark20dReturnPct
         )
 
-        val dailySetup = computeDailyTradeSetup(
-            symbol = stock.symbol,
-            closes = closes,
+        val dailySetup = validateDailySetup(
             currentPrice = currentPrice,
-            dayHigh = effectiveDayHigh,
-            dayLow = effectiveDayLow,
-            changePercent = changePercent,
-            ema20 = ema20,
-            ema50 = ema50,
-            rsi14 = rsi14,
-            mfi14 = mfi14,
-            macd = macd,
             atr14 = atr14,
-            turnoverTl = turnoverTl,
-            netMoneyFlowTl = netMoneyFlowTl,
-            fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
-            volumeRatio = volumeRatio,
-            preBreakout = preBreakout,
-            riskProfile = riskProfile,
-            benchmarkDailyChangePct = benchmarkDailyChangePct
+            setup = computeDailyTradeSetup(
+                symbol = stock.symbol,
+                closes = closes,
+                currentPrice = currentPrice,
+                dayHigh = effectiveDayHigh,
+                dayLow = effectiveDayLow,
+                changePercent = changePercent,
+                ema20 = ema20,
+                ema50 = ema50,
+                rsi14 = rsi14,
+                mfi14 = mfi14,
+                macd = macd,
+                atr14 = atr14,
+                turnoverTl = turnoverTl,
+                netMoneyFlowTl = netMoneyFlowTl,
+                fiveDayMoneyFlowTl = fiveDayMoneyFlowTl,
+                volumeRatio = volumeRatio,
+                preBreakout = preBreakout,
+                riskProfile = riskProfile,
+                benchmarkDailyChangePct = benchmarkDailyChangePct
+            )
         )
 
         val action = scoreToAction(indicatorBreakdown.score)
@@ -362,8 +386,9 @@ object TechnicalAnalysisEngine {
         stdDevMult: Double = 2.0
     ): BollingerResult {
         val window = closes.takeLast(min(period, closes.size))
-        val mean = window.average()
+        val mean = window.average().takeIf { it.isFinite() } ?: closes.last()
         val variance = window.map { (it - mean) * (it - mean) }.average()
+            .takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val stdDev = sqrt(variance)
         val upper = mean + stdDevMult * stdDev
         val lower = max(0.01, mean - stdDevMult * stdDev)
@@ -595,6 +620,208 @@ object TechnicalAnalysisEngine {
         )
     }
 
+    /**
+     * VERİ DOĞRULAMA (Rule 3a):
+     * Guarantees strict structural ordering: s2 < s1 < currentPrice < r1 < r2.
+     * Any invalid level is recalculated cleanly from currentPrice and ATR.
+     */
+    fun validateLevels(
+        currentPrice: Double,
+        atr14: Double,
+        levels: SupportResistanceLevels
+    ): SupportResistanceLevels {
+        val price = roundPrice(currentPrice.coerceAtLeast(0.05))
+        val safeAtr = max(if (atr14.isFinite() && atr14 > 0.0) atr14 else price * 0.02, price * 0.01)
+        val minStep = max(0.01, roundPrice(price * 0.004))
+
+        val validS1 = if (levels.s1.isFinite() && levels.s1 > 0.01 && levels.s1 < price - minStep * 0.5) {
+            roundPrice(levels.s1)
+        } else {
+            roundPrice((price - safeAtr * 1.15).coerceAtLeast(0.02))
+        }.let { if (it >= price) roundPrice((price - minStep).coerceAtLeast(0.02)) else it }
+
+        val validS2 = if (levels.s2.isFinite() && levels.s2 > 0.01 && levels.s2 < validS1 - minStep * 0.5) {
+            roundPrice(levels.s2)
+        } else {
+            roundPrice((validS1 - safeAtr * 1.10).coerceAtLeast(0.01))
+        }.let { if (it >= validS1) roundPrice((validS1 - minStep).coerceAtLeast(0.01)) else it }
+
+        val validR1 = if (levels.r1.isFinite() && levels.r1 > price + minStep * 0.5) {
+            roundPrice(levels.r1)
+        } else {
+            roundPrice(price + safeAtr * 1.25)
+        }.let { if (it <= price) roundPrice(price + minStep) else it }
+
+        val validR2 = if (levels.r2.isFinite() && levels.r2 > validR1 + minStep * 0.5) {
+            roundPrice(levels.r2)
+        } else {
+            roundPrice(validR1 + safeAtr * 1.20)
+        }.let { if (it <= validR1) roundPrice(validR1 + minStep) else it }
+
+        return levels.copy(
+            s2 = validS2,
+            s1 = validS1,
+            pivot = if (levels.pivot.isFinite() && levels.pivot > 0.0) roundPrice(levels.pivot) else price,
+            r1 = validR1,
+            r2 = validR2
+        )
+    }
+
+    /**
+     * VERİ DOĞRULAMA (Rule 3a & 3b):
+     * - stopLoss MUST be strictly < currentPrice
+     * - target1 MUST be strictly > currentPrice, target2 > target1
+     * - If buy zone is > 5% away from currentPrice, isCurrentlyInBuyZone MUST be false
+     *   and entryStatusLabel MUST NEVER say "Alım Bölgesinde".
+     */
+    fun validateTradePlan(
+        currentPrice: Double,
+        atr14: Double,
+        plan: TradePlan,
+        levels: SupportResistanceLevels? = null,
+        riskProfile: RiskProfile = RiskProfile.BALANCED
+    ): TradePlan {
+        val price = roundPrice(currentPrice.coerceAtLeast(0.05))
+        val safeAtr = max(if (atr14.isFinite() && atr14 > 0.0) atr14 else price * 0.02, price * 0.01)
+        val minStep = max(0.01, roundPrice(price * 0.004))
+
+        val buyLow = roundPrice(
+            if (plan.buyZoneLow.isFinite() && plan.buyZoneLow > 0.01) plan.buyZoneLow else price - safeAtr * 0.8
+        ).coerceAtLeast(0.02)
+        val buyHigh = roundPrice(
+            max(
+                if (plan.buyZoneHigh.isFinite() && plan.buyZoneHigh > 0.01) plan.buyZoneHigh else price,
+                buyLow + minStep
+            )
+        )
+        val idealEntry = roundPrice(((buyLow + buyHigh) / 2.0).coerceIn(buyLow, buyHigh))
+
+        // Stop-loss MUST always be strictly below currentPrice (and below buyLow when intact)
+        val stopWasValid = plan.stopLoss.isFinite() && plan.stopLoss > 0.01 && plan.stopLoss < price
+        val validStop = if (stopWasValid) {
+            roundPrice(plan.stopLoss)
+        } else {
+            val anchor = min(price, buyLow)
+            val fallback = levels?.s1?.takeIf { it > 0.01 && it < price } ?: (anchor - safeAtr * riskProfile.stopAtrMultiplier)
+            roundPrice(min(fallback, price - max(safeAtr * 0.85, minStep * 2.0)).coerceAtLeast(0.01))
+        }
+
+        // Target 1 MUST always be strictly above currentPrice, Target 2 strictly above Target 1
+        val t1WasValid = plan.target1.isFinite() && plan.target1 > price
+        val validT1 = if (t1WasValid) {
+            roundPrice(plan.target1)
+        } else {
+            val fallbackR1 = levels?.r1?.takeIf { it > price } ?: (price + safeAtr * 1.8)
+            roundPrice(max(fallbackR1, price + max(safeAtr * 1.4, minStep * 3.0)))
+        }
+
+        val t2WasValid = plan.target2.isFinite() && plan.target2 > validT1
+        val validT2 = if (t2WasValid) {
+            roundPrice(plan.target2)
+        } else {
+            val fallbackR2 = levels?.r2?.takeIf { it > validT1 } ?: (validT1 + safeAtr * 1.5)
+            roundPrice(max(fallbackR2, validT1 + max(safeAtr * 1.1, minStep * 2.0)))
+        }
+
+        val entryAnchor = if (idealEntry > validStop && validT1 > idealEntry) idealEntry else price
+        val riskDenom = max(entryAnchor - validStop, 0.01)
+        val upsideTp1Pct = ((validT1 - entryAnchor) / entryAnchor) * 100.0
+        val upsideTp2Pct = ((validT2 - entryAnchor) / entryAnchor) * 100.0
+        val riskPct = ((entryAnchor - validStop) / entryAnchor) * 100.0
+        val rr1 = ((validT1 - entryAnchor) / riskDenom).coerceAtLeast(0.0)
+        val rr2 = ((validT2 - entryAnchor) / riskDenom).coerceAtLeast(0.0)
+
+        // Distance from current price to buy zone — Rule 3b: > 5% away is NEVER "Alım Bölgesinde"
+        val rawDistancePct = when {
+            price in buyLow..buyHigh -> 0.0
+            price > buyHigh -> ((buyHigh - price) / price) * 100.0
+            else -> ((buyLow - price) / price) * 100.0
+        }
+        val absDistancePct = abs(rawDistancePct)
+        val isFarFromBuyZone = absDistancePct > 5.0
+        val isInBuyZone = !isFarFromBuyZone && (price in (buyLow * 0.995)..(buyHigh * 1.008))
+        val isAtSellTarget = false
+
+        val entryStatusLabel = when {
+            isFarFromBuyZone -> "Alım Bölgesinden Uzak"
+            isInBuyZone -> "Alım Bölgesinde"
+            price < buyLow -> "Destek Altında (Temkinli)"
+            absDistancePct <= 2.5 -> "Alım Bölgesine Yakın"
+            else -> "Geri Çekilme Beklenebilir"
+        }
+
+        return plan.copy(
+            buyZoneLow = buyLow,
+            buyZoneHigh = buyHigh,
+            idealEntry = idealEntry,
+            target1 = validT1,
+            target2 = validT2,
+            stopLoss = validStop,
+            riskRewardTp1 = rr1,
+            riskRewardTp2 = rr2,
+            upsideTp1Pct = upsideTp1Pct,
+            upsideTp2Pct = upsideTp2Pct,
+            riskPct = riskPct,
+            distanceToBuyZonePct = rawDistancePct,
+            entryStatusLabel = entryStatusLabel,
+            isCurrentlyInBuyZone = isInBuyZone,
+            isCurrentlyAtSellTarget = isAtSellTarget
+        )
+    }
+
+    /**
+     * Ensures DailyTradeSetup levels also strictly obey stopLoss < currentPrice < target1 < target2.
+     */
+    fun validateDailySetup(
+        currentPrice: Double,
+        atr14: Double,
+        setup: DailyTradeSetup
+    ): DailyTradeSetup {
+        val price = roundPrice(currentPrice.coerceAtLeast(0.05))
+        val safeAtr = max(if (atr14.isFinite() && atr14 > 0.0) atr14 else price * 0.018, price * 0.01)
+        val minStep = max(0.01, roundPrice(price * 0.004))
+
+        val stopValid = setup.stopLoss.isFinite() && setup.stopLoss > 0.01 && setup.stopLoss < price
+        val t1Valid = setup.target1.isFinite() && setup.target1 > price
+        val t2Valid = setup.target2.isFinite() && setup.target2 > setup.target1
+        if (stopValid && t1Valid && t2Valid) return setup
+
+        val validStop = if (stopValid) {
+            roundPrice(setup.stopLoss)
+        } else {
+            roundPrice((price - max(safeAtr * 0.85, minStep * 2.0)).coerceAtLeast(0.01))
+        }
+        val validT1 = if (t1Valid) {
+            roundPrice(setup.target1)
+        } else {
+            roundPrice(price + max(safeAtr * 1.15, minStep * 2.0))
+        }
+        val validT2 = if (t2Valid) {
+            roundPrice(setup.target2)
+        } else {
+            roundPrice(validT1 + max(safeAtr * 0.9, minStep * 2.0))
+        }
+
+        val anchor = if (setup.idealEntry > validStop && validT1 > setup.idealEntry) setup.idealEntry else price
+        val risk = max(anchor - validStop, 0.01)
+        val tp1Pct = ((validT1 - anchor) / anchor) * 100.0
+        val tp2Pct = ((validT2 - anchor) / anchor) * 100.0
+        val stopRiskPct = ((anchor - validStop) / anchor) * 100.0
+        val rr1 = ((validT1 - anchor) / risk).coerceAtLeast(0.0)
+        val rr2 = ((validT2 - anchor) / risk).coerceAtLeast(0.0)
+
+        return setup.copy(
+            stopLoss = validStop,
+            target1 = validT1,
+            target2 = validT2,
+            target1Pct = tp1Pct,
+            target2Pct = tp2Pct,
+            stopRiskPct = stopRiskPct,
+            riskReward1 = rr1,
+            riskReward2 = rr2
+        )
+    }
+
     private data class IndicatorBreakdown(
         val score: Int,
         val readings: List<IndicatorReading>
@@ -602,6 +829,7 @@ object TechnicalAnalysisEngine {
 
     private fun buildIndicatorsAndScore(
         currentPrice: Double,
+        dayHigh: Double,
         ema20: Double,
         ema50: Double,
         ema200: Double?,
@@ -612,27 +840,46 @@ object TechnicalAnalysisEngine {
         atr14: Double,
         volumeRatio: Double,
         changePercent: Double,
+        netMoneyFlowTl: Double,
+        fiveDayMoneyFlowTl: Double,
         tradePlan: TradePlan
     ): IndicatorBreakdown {
         var score = 0
         val readings = mutableListOf<IndicatorReading>()
 
-        // 1. RSI (14) — weight up to +/- 24
+        // Detect structural trend regime so oversold oscillators never trigger false GÜÇLÜ AL in falling knives
+        val isConfirmedDowntrend = currentPrice < ema20 && ema20 < ema50
+        val isBelowBothEmas = currentPrice < ema20 && currentPrice < ema50
+        val macdRising = macd.histogram > macd.prevHistogram
+
+        // 1. RSI (14) — trend-aware weighting up to +/- 24
         val rsiSignal: IndicatorSignal
         val rsiNote: String
         when {
             rsi14 <= 32.0 -> {
-                score += 24
-                rsiSignal = IndicatorSignal.BULLISH
-                rsiNote = "Aşırı satım bölgesinde tepki alımı potansiyeli"
+                if (isConfirmedDowntrend) {
+                    score += if (macdRising) 4 else -6
+                    rsiSignal = IndicatorSignal.NEUTRAL
+                    rsiNote = "Düşüş trendinde aşırı satım — dip dönüş teyidi olmadan alım riskli"
+                } else {
+                    score += 20
+                    rsiSignal = IndicatorSignal.BULLISH
+                    rsiNote = "Aşırı satım bölgesinde destekten tepki alımı potansiyeli"
+                }
             }
             rsi14 <= 45.0 -> {
-                score += 12
-                rsiSignal = IndicatorSignal.BULLISH
-                rsiNote = "Alım için sağlıklı momentum bölgesi"
+                if (isConfirmedDowntrend) {
+                    score -= 4
+                    rsiSignal = IndicatorSignal.NEUTRAL
+                    rsiNote = "Zayıf momentum bölgesi, ortalamalar altında baskı sürüyor"
+                } else {
+                    score += 12
+                    rsiSignal = IndicatorSignal.BULLISH
+                    rsiNote = "Alım için sağlıklı momentum bölgesi"
+                }
             }
             rsi14 < 62.0 -> {
-                score += 4
+                score += if (isConfirmedDowntrend) -2 else 5
                 rsiSignal = IndicatorSignal.NEUTRAL
                 rsiNote = "Dengeli momentum seyri"
             }
@@ -657,7 +904,6 @@ object TechnicalAnalysisEngine {
         )
 
         // 2. MACD (12, 26, 9) — weight up to +/- 22
-        val macdRising = macd.histogram > macd.prevHistogram
         val macdSignal: IndicatorSignal
         val macdNote: String
         when {
@@ -672,12 +918,12 @@ object TechnicalAnalysisEngine {
                 macdNote = "Sinyal çizgisi üzerinde pozitif görünüm"
             }
             macd.histogram <= 0.0 && macdRising -> {
-                score += 4
+                score += if (isConfirmedDowntrend) -4 else 4
                 macdSignal = IndicatorSignal.NEUTRAL
-                macdNote = "Negatif ivme zayıflıyor, dönüş sinyali aranıyor"
+                macdNote = "Negatif ivme zayıflıyor, dönüş onayı bekleniyor"
             }
             else -> {
-                score -= 20
+                score -= 22
                 macdSignal = IndicatorSignal.BEARISH
                 macdNote = "Satış baskısı hakim, sinyal çizgisi altında"
             }
@@ -691,12 +937,12 @@ object TechnicalAnalysisEngine {
             )
         )
 
-        // 3. Trend EMA 20 / EMA 50 — weight up to +/- 24
+        // 3. Trend EMA 20 / EMA 50 — primary structural weight up to +/- 28
         val emaSignal: IndicatorSignal
         val emaNote: String
         when {
             currentPrice > ema20 && ema20 > ema50 -> {
-                score += 24
+                score += 26
                 emaSignal = IndicatorSignal.BULLISH
                 emaNote = "Fiyat EMA 20 ve EMA 50 üzerinde yükseliş trendinde"
             }
@@ -705,13 +951,13 @@ object TechnicalAnalysisEngine {
                 emaSignal = IndicatorSignal.BULLISH
                 emaNote = "Orta vadeli EMA 50 desteği korunuyor"
             }
-            currentPrice < ema20 && ema20 < ema50 -> {
-                score -= 22
+            isConfirmedDowntrend -> {
+                score -= 28
                 emaSignal = IndicatorSignal.BEARISH
-                emaNote = "Düşüş trendi baskısı, ortalamaların altında"
+                emaNote = "Düşüş trendi baskısı, fiyat EMA 20 ve EMA 50 altında"
             }
             else -> {
-                score -= 6
+                score -= 8
                 emaSignal = IndicatorSignal.NEUTRAL
                 emaNote = "Yatay geçiş ve karar aşaması"
             }
@@ -725,14 +971,20 @@ object TechnicalAnalysisEngine {
             )
         )
 
-        // 4. Bollinger Bands (20, 2) — weight up to +/- 16
+        // 4. Bollinger Bands (20, 2) — trend-aware weighting up to +/- 16
         val bbSignal: IndicatorSignal
         val bbNote: String
         when {
             bollinger.percentB <= 0.22 -> {
-                score += 16
-                bbSignal = IndicatorSignal.BULLISH
-                bbNote = "Alt banda yakın, destekten toparlanma bölgesi"
+                if (isConfirmedDowntrend) {
+                    score += if (macdRising) 0 else -8
+                    bbSignal = IndicatorSignal.BEARISH
+                    bbNote = "Düşüş trendinde alt bant baskısı — teyitsiz tepki alımı riskli"
+                } else {
+                    score += 14
+                    bbSignal = IndicatorSignal.BULLISH
+                    bbNote = "Alt banda yakın, destekten toparlanma bölgesi"
+                }
             }
             bollinger.percentB >= 0.85 -> {
                 score -= 16
@@ -782,7 +1034,7 @@ object TechnicalAnalysisEngine {
             )
         )
 
-        // 6. ATR Volatility + Long-Term EMA 200 bonus
+        // 6. ATR Volatility
         val atrPct = (atr14 / currentPrice) * 100.0
         val atrNote = when {
             atrPct >= 4.5 -> "Yüksek oynaklık, kademeli emir önerilir"
@@ -798,14 +1050,20 @@ object TechnicalAnalysisEngine {
             )
         )
 
-        // 7. MFI (14) — Money Flow Index
+        // 7. MFI (14) + 5-Day Net Money Flow Alignment
         val mfiSignal: IndicatorSignal
         val mfiNote: String
         when {
             mfi14 <= 25.0 -> {
-                score += 8
-                mfiSignal = IndicatorSignal.BULLISH
-                mfiNote = "Para akışı aşırı satımda, kurumsal toplama izlenebilir"
+                if (isConfirmedDowntrend || fiveDayMoneyFlowTl < 0.0) {
+                    score -= 6
+                    mfiSignal = IndicatorSignal.BEARISH
+                    mfiNote = "Para çıkışı ve zayıf alıcı ilgisi sürüyor"
+                } else {
+                    score += 8
+                    mfiSignal = IndicatorSignal.BULLISH
+                    mfiNote = "Para akışı aşırı satımda, kurumsal toplama izlenebilir"
+                }
             }
             mfi14 >= 78.0 -> {
                 score -= 8
@@ -813,7 +1071,7 @@ object TechnicalAnalysisEngine {
                 mfiNote = "Yüksek para girişi sonrası doygunluk, kâr satışı riski"
             }
             mfi14 >= 55.0 -> {
-                score += 4
+                score += 6
                 mfiSignal = IndicatorSignal.BULLISH
                 mfiNote = "Hacim destekli pozitif para girişi"
             }
@@ -831,15 +1089,40 @@ object TechnicalAnalysisEngine {
             )
         )
 
+        // Multi-day + session net money flow reinforcement
+        when {
+            fiveDayMoneyFlowTl < 0.0 && netMoneyFlowTl < 0.0 -> score -= 10
+            fiveDayMoneyFlowTl < 0.0 -> score -= 6
+            fiveDayMoneyFlowTl > 0.0 && netMoneyFlowTl > 0.0 -> score += 8
+            fiveDayMoneyFlowTl > 0.0 -> score += 4
+        }
+
         if (ema200 != null) {
             if (currentPrice > ema200) score += 6 else score -= 6
         }
 
-        // Trade plan zone adjustment
+        // Trade plan zone adjustment — only reward buy zone when trend is not falling apart
         if (tradePlan.isCurrentlyInBuyZone && tradePlan.riskRewardTp1 >= 1.5) {
-            score += 8
+            if (!isConfirmedDowntrend || (macdRising && netMoneyFlowTl > 0.0 && fiveDayMoneyFlowTl >= 0.0)) {
+                score += 8
+            }
         } else if (tradePlan.isCurrentlyAtSellTarget) {
             score -= 10
+        }
+
+        // Hard trend-safety cap: a confirmed bearish downtrend below EMA20 & EMA50 with negative MACD
+        // can NEVER produce a false BUY or STRONG_BUY signal.
+        if (isConfirmedDowntrend && macd.histogram <= 0.0) {
+            score = min(score, if (fiveDayMoneyFlowTl < 0.0) -16 else 8)
+        } else if (isBelowBothEmas && fiveDayMoneyFlowTl < 0.0) {
+            score = min(score, 12)
+        }
+
+        // Hard anti-chase & overbought veto cap: NEVER emit BUY / STRONG_BUY on chased/overbought stocks
+        val distFromHighRatio = if (dayHigh > 0.0) ((dayHigh - currentPrice) / dayHigh).coerceAtLeast(0.0) else 1.0
+        val nearDayHighChase = distFromHighRatio <= 0.005 && changePercent > 3.0
+        if (changePercent > 4.0 || mfi14 > 78.0 || rsi14 > 72.0 || nearDayHighChase) {
+            score = min(score, 10)
         }
 
         return IndicatorBreakdown(
@@ -1355,6 +1638,7 @@ object TechnicalAnalysisEngine {
     }
 
     fun roundPrice(value: Double): Double {
-        return (value * 100.0).roundToInt() / 100.0
+        if (!value.isFinite()) return 0.0
+        return kotlin.math.round(value * 100.0) / 100.0
     }
 }

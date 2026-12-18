@@ -32,14 +32,26 @@ class BistRepository(
     )
 
     private val chartCache = ConcurrentHashMap<String, CachedChart>()
+    private val maxCacheEntries = 220
     private val cacheTtlMillis = 3 * 60 * 1000L
-    private val networkSemaphore = Semaphore(5)
+    private val networkSemaphore = Semaphore(4)
 
     @Volatile
     private var cachedBist100Return20dPct: Double? = null
 
     @Volatile
     private var cachedBist100DailyChangePct: Double? = null
+
+    private fun putCacheEntry(key: String, entry: CachedChart) {
+        if (chartCache.size >= maxCacheEntries && !chartCache.containsKey(key)) {
+            val oldestKeys = chartCache.entries
+                .sortedBy { it.value.fetchedAtMillis }
+                .take(40)
+                .map { it.key }
+            oldestKeys.forEach { chartCache.remove(it) }
+        }
+        chartCache[key] = entry
+    }
 
     suspend fun fetchBist100Index(forceRefresh: Boolean = false): Result<MarketIndexQuote> =
         withContext(Dispatchers.IO) {
@@ -57,6 +69,12 @@ class BistRepository(
                         cachedBist100Return20dPct = ((price - base20) / base20) * 100.0
                     }
                 }
+                val closes = response.candles.mapIndexed { idx, candle ->
+                    if (idx == response.candles.lastIndex) price else candle.close
+                }
+                val ema20 = TechnicalAnalysisEngine.calculateEmaSeries(closes, 20)
+                    .lastOrNull()
+                    ?.let { TechnicalAnalysisEngine.roundPrice(it) }
                 val diff = price - prevClose
                 val pct = if (prevClose > 0.0) (diff / prevClose) * 100.0 else 0.0
                 cachedBist100DailyChangePct = pct
@@ -65,7 +83,8 @@ class BistRepository(
                     name = "BIST 100",
                     price = TechnicalAnalysisEngine.roundPrice(price),
                     changeAmount = TechnicalAnalysisEngine.roundPrice(diff),
-                    changePercent = pct
+                    changePercent = pct,
+                    ema20 = ema20
                 )
             }
         }
@@ -74,9 +93,10 @@ class BistRepository(
         rawSymbol: String,
         timeframe: AnalysisTimeframe = AnalysisTimeframe.SWING,
         riskProfile: RiskProfile = RiskProfile.BALANCED,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        isBulkScan: Boolean = false
     ): Result<StockAnalysis> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleanSymbol = BistStockCatalog.normalizeSymbol(rawSymbol)
             require(cleanSymbol.length in 2..8) { "Geçerli bir BIST hisse kodu girin (örn. THYAO)." }
 
@@ -85,31 +105,38 @@ class BistRepository(
                 yahooTicker = yahooTicker,
                 range = timeframe.yahooRange,
                 interval = timeframe.yahooInterval,
-                forceRefresh = forceRefresh
+                forceRefresh = forceRefresh,
+                maxAttempts = if (isBulkScan) 2 else 3
             )
             if (cached.candles.size < 15) {
                 error("$cleanSymbol için yeterli geçmiş fiyat verisi bulunamadı.")
             }
 
             val stockInfo = BistStockCatalog.findOrCreate(cleanSymbol, cached.longName)
-            TechnicalAnalysisEngine.analyze(
-                stock = stockInfo,
-                candles = cached.candles,
-                livePrice = cached.livePrice,
-                previousCloseMeta = cached.previousClose,
-                dayHighMeta = cached.dayHigh,
-                dayLowMeta = cached.dayLow,
-                liveVolumeMeta = cached.liveVolume,
-                timeframe = timeframe,
-                riskProfile = riskProfile,
-                benchmark20dReturnPct = if (timeframe == AnalysisTimeframe.SWING || timeframe == AnalysisTimeframe.MEDIUM) {
-                    cachedBist100Return20dPct
-                } else {
-                    null
-                },
-                benchmarkDailyChangePct = cachedBist100DailyChangePct,
-                nowMillis = cached.fetchedAtMillis
+            Result.success(
+                TechnicalAnalysisEngine.analyze(
+                    stock = stockInfo,
+                    candles = cached.candles,
+                    livePrice = cached.livePrice,
+                    previousCloseMeta = cached.previousClose,
+                    dayHighMeta = cached.dayHigh,
+                    dayLowMeta = cached.dayLow,
+                    liveVolumeMeta = cached.liveVolume,
+                    timeframe = timeframe,
+                    riskProfile = riskProfile,
+                    benchmark20dReturnPct = if (timeframe == AnalysisTimeframe.SWING || timeframe == AnalysisTimeframe.MEDIUM) {
+                        cachedBist100Return20dPct
+                    } else {
+                        null
+                    },
+                    benchmarkDailyChangePct = cachedBist100DailyChangePct,
+                    nowMillis = cached.fetchedAtMillis
+                )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -117,11 +144,12 @@ class BistRepository(
         symbols: Collection<String>,
         timeframe: AnalysisTimeframe = AnalysisTimeframe.SWING,
         riskProfile: RiskProfile = RiskProfile.BALANCED,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        isBulkScan: Boolean = false
     ): List<StockAnalysis> = coroutineScope {
         symbols.distinct().map { sym ->
             async(Dispatchers.IO) {
-                analyzeStock(sym, timeframe, riskProfile, forceRefresh).getOrNull()
+                analyzeStock(sym, timeframe, riskProfile, forceRefresh, isBulkScan).getOrNull()
             }
         }.awaitAll().filterNotNull()
     }
@@ -204,7 +232,8 @@ class BistRepository(
         range: String,
         interval: String,
         forceRefresh: Boolean,
-        ttlMillis: Long = cacheTtlMillis
+        ttlMillis: Long = cacheTtlMillis,
+        maxAttempts: Int = 3
     ): CachedChart {
         val key = "$yahooTicker|$range|$interval"
         val now = System.currentTimeMillis()
@@ -221,7 +250,7 @@ class BistRepository(
                     primaryApi to 0L,
                     fallbackApi to 220L,
                     primaryApi to 550L
-                )
+                ).take(maxAttempts.coerceIn(1, 3))
                 for ((api, backoffMs) in attempts) {
                     if (backoffMs > 0L) kotlinx.coroutines.delay(backoffMs)
                     try {
@@ -263,12 +292,12 @@ class BistRepository(
 
         val rawCandles = ArrayList<Candle>(timestamps.size)
         for (i in timestamps.indices) {
-            val close = closes.getOrNull(i) ?: continue
-            val open = opens.getOrNull(i) ?: close
-            val high = highs.getOrNull(i) ?: maxOf(open, close)
-            val low = lows.getOrNull(i) ?: minOf(open, close)
+            val close = closes.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val open = opens.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: close
+            val high = highs.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: maxOf(open, close)
+            val low = lows.getOrNull(i)?.takeIf { it.isFinite() && it > 0.0 } ?: minOf(open, close)
             val vol = volumes.getOrNull(i) ?: 0L
-            if (close > 0.0 && high >= low) {
+            if (high >= low) {
                 rawCandles.add(
                     Candle(
                         timestampSec = timestamps[i],
@@ -294,8 +323,8 @@ class BistRepository(
             range = range,
             interval = interval,
             candles = candles,
-            metaPreviousClose = meta?.previousClose,
-            metaChartPreviousClose = meta?.chartPreviousClose,
+            metaPreviousClose = meta?.previousClose?.takeIf { it.isFinite() && it > 0.0 },
+            metaChartPreviousClose = meta?.chartPreviousClose?.takeIf { it.isFinite() && it > 0.0 },
             regularMarketTimeSec = meta?.regularMarketTime,
             gmtOffsetSec = gmtOffsetSec
         )
@@ -303,14 +332,14 @@ class BistRepository(
         val fresh = CachedChart(
             fetchedAtMillis = now,
             longName = meta?.longName ?: meta?.shortName,
-            livePrice = meta?.regularMarketPrice,
+            livePrice = meta?.regularMarketPrice?.takeIf { it.isFinite() && it > 0.0 },
             previousClose = resolvedPrevClose,
-            dayHigh = meta?.regularMarketDayHigh,
-            dayLow = meta?.regularMarketDayLow,
+            dayHigh = meta?.regularMarketDayHigh?.takeIf { it.isFinite() && it > 0.0 },
+            dayLow = meta?.regularMarketDayLow?.takeIf { it.isFinite() && it > 0.0 },
             liveVolume = meta?.regularMarketVolume,
             candles = candles
         )
-        chartCache[key] = fresh
+        putCacheEntry(key, fresh)
         return fresh
     }
 

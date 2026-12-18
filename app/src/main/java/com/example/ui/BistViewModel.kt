@@ -10,6 +10,11 @@ import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
 import com.example.data.BistRepository
 import com.example.data.BistStockCatalog
+import com.example.data.DailyPickJournalRepository
+import com.example.data.DailyPickOutcomeEvaluator
+import com.example.data.DailyTopThreeEngine
+import com.example.data.FinalConsensusEngine
+import com.example.data.HighOpportunityEngine
 import com.example.data.MarketIntelRepository
 import com.example.data.MicroBotRepository
 import com.example.data.MicroScalpBotEngine
@@ -27,19 +32,27 @@ import com.example.model.BistSector
 import com.example.model.BotStateSnapshot
 import com.example.model.BreakoutStage
 import com.example.model.CompanyFundamentals
+import com.example.model.DailyPickJournalSnapshot
+import com.example.model.DailyTopThreeResult
 import com.example.model.DailyVerdict
+import com.example.model.FinalConsensusDecision
+import com.example.model.HighOpportunityFilter
+import com.example.model.HighOpportunityStock
 import com.example.model.MacroAndNewsSnapshot
 import com.example.model.MarketDepthProfile
 import com.example.model.MarketIndexQuote
 import com.example.model.MasterDecisionReport
 import com.example.model.MicroBotConfig
+import com.example.model.PickOutcomeStatus
 import com.example.model.PriceTickDirection
 import com.example.model.RiskProfile
 import com.example.model.SignalAction
+import com.example.model.SimpleVerdict
 import com.example.model.StockAnalysis
 import com.example.model.UpsideOpportunity
 import com.example.notifications.UpsideNotificationHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -52,6 +65,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private fun Double.safeSortKey(fallback: Double = -1e18): Double =
+    if (isFinite()) this else fallback
 
 enum class MainTab(val title: String) {
     RADAR("Radar"),
@@ -62,6 +79,8 @@ enum class MainTab(val title: String) {
 }
 
 enum class RadarFilter(val label: String) {
+    DAILY_TOP_THREE("Günün 2-3 Hissesi"),
+    HIGH_OPPORTUNITY("Yüksek Fırsat"),
     DAILY_PICKS("Günlük Kazanç"),
     TOP_CANDIDATES("Yükseliş Öncesi"),
     IMMINENT("Kırılım Eşiğinde"),
@@ -78,18 +97,22 @@ enum class FlowCategory(val label: String) {
 
 enum class SignalFilter(val label: String) {
     ALL("Tümü"),
+    HIGH_OPPORTUNITY("Yüksek Fırsat"),
     FAVORITES("Takip Listem"),
-    BUY_OPPORTUNITY("Alım Sinyali"),
+    BUY_OPPORTUNITY("Alım Fırsatı"),
     IN_BUY_ZONE("Alım Bölgesinde"),
     SELL_WARNING("Satım / Direnç")
 }
 
 data class BistUiState(
     val selectedTab: MainTab = MainTab.RADAR,
-    val selectedRadarFilter: RadarFilter = RadarFilter.DAILY_PICKS,
+    val selectedRadarFilter: RadarFilter = RadarFilter.DAILY_TOP_THREE,
+    val selectedHighOpportunityFilter: HighOpportunityFilter = HighOpportunityFilter.ALL,
     val selectedFlowCategory: FlowCategory = FlowCategory.INFLOW,
     val settings: UserSettings = UserSettings(),
     val bist100: MarketIndexQuote? = null,
+    val dailyTopThree: DailyTopThreeResult = DailyTopThreeResult(),
+    val dailyPickJournal: DailyPickJournalSnapshot = DailyPickJournalSnapshot(),
     val analyses: Map<String, StockAnalysis> = emptyMap(),
     val isScanning: Boolean = true,
     val scanError: String? = null,
@@ -118,6 +141,9 @@ data class BistUiState(
     val macroSnapshot: MacroAndNewsSnapshot? = null,
     val isMacroLoading: Boolean = false,
     val isFullCatalogScanning: Boolean = false,
+    val fullScanProcessedCount: Int = 0,
+    val fullScanTotalCount: Int = 0,
+    val fullScanStatusMessage: String? = null,
     val catalogTotalCount: Int = BistStockCatalog.allStocks.size,
     val upsideOpportunities: List<UpsideOpportunity> = emptyList(),
     val activeAlertBanner: UpsideOpportunity? = null,
@@ -130,93 +156,160 @@ data class BistUiState(
     val secondsUntilNextRefresh: Int = 15,
     val lastSyncedMillis: Long? = null
 ) {
+    fun finalDecisionFor(analysis: StockAnalysis): FinalConsensusDecision {
+        val master = if (analysis.symbol == selectedSymbol && detailMasterReport != null) {
+            detailMasterReport
+        } else {
+            topPickMasterReports[analysis.symbol]
+        }
+        val ai = cachedAiPredictions[analysis.symbol]
+        return FinalConsensusEngine.synthesize(
+            analysis = analysis,
+            masterReport = master,
+            aiPrediction = ai
+        )
+    }
+
+    val highOpportunityList: List<HighOpportunityStock>
+        get() = HighOpportunityEngine.rank(
+            analyses = analyses.values,
+            masterReports = topPickMasterReports,
+            fundamentalsBySymbol = topPickFundamentals,
+            aiPredictions = cachedAiPredictions,
+            minUpsidePct = 3.0
+        )
+
+    val filteredHighOpportunities: List<HighOpportunityStock>
+        get() = HighOpportunityEngine.applyFilter(
+            items = highOpportunityList,
+            filter = selectedHighOpportunityFilter
+        )
+
     val scannedList: List<StockAnalysis>
         get() {
             val query = searchQuery.trim().uppercase()
+            if (selectedSignalFilter == SignalFilter.HIGH_OPPORTUNITY ||
+                selectedSignalFilter == SignalFilter.BUY_OPPORTUNITY
+            ) {
+                return highOpportunityList
+                    .asSequence()
+                    .map { it.analysis }
+                    .filter { stock ->
+                        val matchesQuery = query.isEmpty() ||
+                            stock.symbol.contains(query, ignoreCase = true) ||
+                            stock.displayName.contains(query, ignoreCase = true)
+                        val matchesSector = selectedSector == BistSector.ALL || stock.sector == selectedSector
+                        matchesQuery && matchesSector
+                    }
+                    .toList()
+            }
             return analyses.values
                 .filter { stock ->
                     val matchesQuery = query.isEmpty() ||
                         stock.symbol.contains(query, ignoreCase = true) ||
                         stock.displayName.contains(query, ignoreCase = true)
                     val matchesSector = selectedSector == BistSector.ALL || stock.sector == selectedSector
+                    val decision = finalDecisionFor(stock)
                     val matchesSignal = when (selectedSignalFilter) {
                         SignalFilter.ALL -> true
+                        SignalFilter.HIGH_OPPORTUNITY -> true
+                        SignalFilter.BUY_OPPORTUNITY -> decision.isOpportunity
                         SignalFilter.FAVORITES -> stock.symbol in settings.favoriteSymbols
-                        SignalFilter.BUY_OPPORTUNITY ->
-                            stock.action == SignalAction.STRONG_BUY || stock.action == SignalAction.BUY
-                        SignalFilter.IN_BUY_ZONE -> stock.tradePlan.isCurrentlyInBuyZone
+                        SignalFilter.IN_BUY_ZONE ->
+                            stock.tradePlan.isCurrentlyInBuyZone && decision.simpleDecision == SimpleVerdict.AL
                         SignalFilter.SELL_WARNING ->
-                            stock.action == SignalAction.SELL ||
-                                stock.action == SignalAction.STRONG_SELL ||
-                                stock.tradePlan.isCurrentlyAtSellTarget
+                            decision.simpleDecision == SimpleVerdict.SAT
                     }
                     matchesQuery && matchesSector && matchesSignal
                 }
                 .sortedWith(
-                    compareByDescending<StockAnalysis> { it.tradePlan.isCurrentlyInBuyZone }
-                        .thenByDescending { it.score }
+                    compareByDescending<StockAnalysis> { finalDecisionFor(it).finalScore100 }
+                        .thenByDescending { it.tradePlan.isCurrentlyInBuyZone }
+                        .thenBy { it.symbol }
                 )
         }
 
     val watchlistAnalyses: List<StockAnalysis>
         get() = settings.favoriteSymbols
             .mapNotNull { analyses[it] }
-            .sortedByDescending { it.score }
+            .sortedWith(
+                compareByDescending<StockAnalysis> { finalDecisionFor(it).finalScore100 }
+                    .thenBy { it.symbol }
+            )
 
     val buyOpportunityCount: Int
-        get() = analyses.values.count {
-            it.action == SignalAction.STRONG_BUY ||
-                it.action == SignalAction.BUY ||
-                it.tradePlan.isCurrentlyInBuyZone
-        }
+        get() = highOpportunityList.size
 
     val topInflowStocks: List<StockAnalysis>
         get() = analyses.values
-            .filter { it.netMoneyFlowTl > 0.0 }
-            .sortedByDescending { it.netMoneyFlowTl }
+            .filter { it.netMoneyFlowTl.isFinite() && it.netMoneyFlowTl > 0.0 }
+            .sortedWith(
+                compareByDescending<StockAnalysis> { it.netMoneyFlowTl.safeSortKey() }
+                    .thenBy { it.symbol }
+            )
 
     val topOutflowStocks: List<StockAnalysis>
         get() = analyses.values
-            .filter { it.netMoneyFlowTl < 0.0 }
-            .sortedBy { it.netMoneyFlowTl }
+            .filter { it.netMoneyFlowTl.isFinite() && it.netMoneyFlowTl < 0.0 }
+            .sortedWith(
+                compareBy<StockAnalysis> { it.netMoneyFlowTl.safeSortKey(1e18) }
+                    .thenBy { it.symbol }
+            )
 
     val mostTradedStocks: List<StockAnalysis>
         get() = analyses.values
-            .sortedByDescending { it.turnoverTl }
+            .sortedWith(
+                compareByDescending<StockAnalysis> { it.turnoverTl.safeSortKey() }
+                    .thenBy { it.symbol }
+            )
 
     val totalScannedTurnoverTl: Double
-        get() = analyses.values.sumOf { it.turnoverTl }
+        get() = analyses.values.sumOf { if (it.turnoverTl.isFinite()) it.turnoverTl else 0.0 }
 
     val totalInflowTl: Double
-        get() = analyses.values.filter { it.netMoneyFlowTl > 0.0 }.sumOf { it.netMoneyFlowTl }
+        get() = analyses.values
+            .filter { it.netMoneyFlowTl.isFinite() && it.netMoneyFlowTl > 0.0 }
+            .sumOf { it.netMoneyFlowTl }
 
     val totalOutflowTl: Double
-        get() = analyses.values.filter { it.netMoneyFlowTl < 0.0 }.sumOf { kotlin.math.abs(it.netMoneyFlowTl) }
+        get() = analyses.values
+            .filter { it.netMoneyFlowTl.isFinite() && it.netMoneyFlowTl < 0.0 }
+            .sumOf { kotlin.math.abs(it.netMoneyFlowTl) }
 
     val topDailyPicks: List<StockAnalysis>
-        get() {
-            val all = analyses.values.toList()
-            val clean = all.filter { it.dailySetup.verdict != DailyVerdict.AVOID }
-            val pool = if (clean.isNotEmpty()) clean else all
-            return pool.sortedWith(
-                compareByDescending<StockAnalysis> { topPickMasterReports[it.symbol]?.masterScore ?: it.dailySetup.dailyScore }
+        get() = analyses.values
+            .filter { stock ->
+                val d = finalDecisionFor(stock)
+                d.simpleDecision == SimpleVerdict.AL && !d.isVetoed && stock.dailySetup.verdict != DailyVerdict.AVOID
+            }
+            .sortedWith(
+                compareByDescending<StockAnalysis> { finalDecisionFor(it).finalScore100 }
                     .thenByDescending { it.dailySetup.dailyScore }
-                    .thenByDescending { it.netMoneyFlowTl }
-                    .thenByDescending { it.turnoverTl }
-            ).take(3)
-        }
+                    .thenByDescending { it.netMoneyFlowTl.safeSortKey() }
+                    .thenBy { it.symbol }
+            )
+            .take(3)
 
     val radarCandidates: List<StockAnalysis>
         get() {
             val all = analyses.values.toList()
+            if (selectedRadarFilter == RadarFilter.DAILY_TOP_THREE) {
+                return dailyTopThree.picks.map { it.analysis }
+            }
+            if (selectedRadarFilter == RadarFilter.HIGH_OPPORTUNITY) {
+                return filteredHighOpportunities.map { it.analysis }
+            }
             if (selectedRadarFilter == RadarFilter.DAILY_PICKS) {
                 return all.sortedWith(
                     compareByDescending<StockAnalysis> { it.dailySetup.verdict != DailyVerdict.AVOID }
                         .thenByDescending { it.dailySetup.dailyScore }
-                        .thenByDescending { it.netMoneyFlowTl }
+                        .thenByDescending { it.netMoneyFlowTl.safeSortKey() }
+                        .thenBy { it.symbol }
                 )
             }
             val filtered = when (selectedRadarFilter) {
+                RadarFilter.DAILY_TOP_THREE -> all
+                RadarFilter.HIGH_OPPORTUNITY -> all
                 RadarFilter.DAILY_PICKS -> all
                 RadarFilter.TOP_CANDIDATES -> {
                     val nonOverextended = all.filter { it.preBreakout.stage != BreakoutStage.OVEREXTENDED }
@@ -235,7 +328,8 @@ data class BistUiState(
             }
             return filtered.sortedWith(
                 compareByDescending<StockAnalysis> { it.preBreakout.readinessScore }
-                    .thenByDescending { it.tradePlan.riskRewardTp1 }
+                    .thenByDescending { it.tradePlan.riskRewardTp1.safeSortKey() }
+                    .thenBy { it.symbol }
             )
         }
 }
@@ -247,6 +341,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private val aiAdvisor = AiStockAdvisorService(application.applicationContext)
     private val preferences = UserPreferencesRepository(application.applicationContext)
     private val botRepository = MicroBotRepository(application.applicationContext)
+    private val pickJournalRepository = DailyPickJournalRepository(application.applicationContext)
 
     private val _uiState = MutableStateFlow(BistUiState())
     val uiState: StateFlow<BistUiState> = _uiState.asStateFlow()
@@ -261,6 +356,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private var preBreakoutAiJob: Job? = null
     private var topPickDepthJob: Job? = null
     private var autoRefreshJob: Job? = null
+    private var evaluateOpportunitiesJob: Job? = null
+    private var dailyTopThreeJob: Job? = null
     private var detailTickCounter: Int = 0
     private var marketFastTickCounter: Int = 0
     private var lastAppliedProfile: RiskProfile? = null
@@ -278,9 +375,12 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             inMemoryCooldowns.putAll(preferences.getAlertCooldowns())
             val savedBot = botRepository.loadCurrent()
-            _uiState.update { it.copy(botState = savedBot) }
+            val savedJournal = pickJournalRepository.loadCurrent()
+            _uiState.update { it.copy(botState = savedBot, dailyPickJournal = savedJournal) }
             val savedSettings = preferences.getCurrentSettings()
             checkForAppUpdate(silent = true, urlOverride = savedSettings.updateManifestUrl)
+            // Automatically fetch missing historical symbols so next-day TP1/Stop outcomes get graded
+            gradePendingHistoricalPicks(savedJournal, savedSettings.riskProfile)
         }
         viewModelScope.launch {
             preferences.settingsFlow.collect { newSettings ->
@@ -334,6 +434,10 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedRadarFilter = filter) }
     }
 
+    fun selectHighOpportunityFilter(filter: HighOpportunityFilter) {
+        _uiState.update { it.copy(selectedHighOpportunityFilter = filter) }
+    }
+
     fun selectFlowCategory(category: FlowCategory) {
         _uiState.update { it.copy(selectedFlowCategory = category) }
     }
@@ -385,7 +489,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             while (isActive) {
                 delay(1_000L)
                 if (!isForeground || !_uiState.value.settings.autoRefreshEnabled) break
-                val busy = _uiState.value.isScanning || _uiState.value.isDetailLoading
+                val busy = _uiState.value.isScanning ||
+                    _uiState.value.isFullCatalogScanning ||
+                    _uiState.value.isDetailLoading
                 if (busy) continue
                 remaining -= 1
                 if (remaining <= 0) {
@@ -490,44 +596,106 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             stopFullCatalogScan()
             return
         }
+        // Cancel competing regular scan so network & memory remain stable
+        scanJob?.cancel()
         fullScanJob?.cancel()
         fullScanJob = viewModelScope.launch {
-            _uiState.update { it.copy(isFullCatalogScanning = true) }
+            val missingSymbols = BistStockCatalog.allSymbols.filter { it !in _uiState.value.analyses }
+            val totalToProcess = missingSymbols.size
+            if (totalToProcess == 0) {
+                _uiState.update {
+                    it.copy(
+                        isFullCatalogScanning = false,
+                        fullScanStatusMessage = "Tüm BIST hisseleri zaten tarandı."
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    isScanning = false,
+                    isFullCatalogScanning = true,
+                    fullScanProcessedCount = 0,
+                    fullScanTotalCount = totalToProcess,
+                    fullScanStatusMessage = null
+                )
+            }
+
+            var processed = 0
+            var newlyLoaded = 0
             try {
                 val profile = _uiState.value.settings.riskProfile
-                val missingSymbols = BistStockCatalog.allSymbols.filter { it !in _uiState.value.analyses }
-                val batches = missingSymbols.chunked(18)
+                val batches = missingSymbols.chunked(10)
                 for (batch in batches) {
                     if (!isActive) break
-                    val results = repository.analyzeBatch(
-                        symbols = batch,
-                        timeframe = AnalysisTimeframe.SWING,
-                        riskProfile = profile,
-                        forceRefresh = false
-                    )
-                    if (results.isNotEmpty()) {
-                        _uiState.update { state ->
-                            val merged = state.analyses.toMutableMap()
-                            results.forEach { merged[it.symbol] = it }
-                            state.copy(
-                                analyses = merged,
-                                lastSyncedMillis = System.currentTimeMillis()
-                            )
-                        }
+                    val results = try {
+                        repository.analyzeBatch(
+                            symbols = batch,
+                            timeframe = AnalysisTimeframe.SWING,
+                            riskProfile = profile,
+                            forceRefresh = false,
+                            isBulkScan = true
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("BistViewModel", "Bulk scan batch failed: ${e.message}")
+                        emptyList()
                     }
+                    processed += batch.size
+                    newlyLoaded += results.size
+                    _uiState.update { state ->
+                        val merged = if (results.isNotEmpty()) {
+                            val copyMap = state.analyses.toMutableMap()
+                            results.forEach { copyMap[it.symbol] = it }
+                            copyMap
+                        } else {
+                            state.analyses
+                        }
+                        state.copy(
+                            analyses = merged,
+                            fullScanProcessedCount = processed,
+                            lastSyncedMillis = if (results.isNotEmpty()) System.currentTimeMillis() else state.lastSyncedMillis
+                        )
+                    }
+                    // Gentle yield between batches so UI stays smooth and Yahoo Finance avoids 429 bursts
+                    delay(180L)
+                }
+                _uiState.update {
+                    it.copy(
+                        fullScanStatusMessage = "Tarama tamamlandı: +$newlyLoaded hisse eklendi (Toplam ${it.analyses.size} hisse)"
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BistViewModel", "Full BIST catalog scan failed unexpectedly", e)
+                _uiState.update {
+                    it.copy(
+                        fullScanStatusMessage = "Tarama sırasında bağlantı kesildi (${it.analyses.size} hisse yüklendi). Tekrar deneyebilirsiniz."
+                    )
                 }
             } finally {
                 _uiState.update { it.copy(isFullCatalogScanning = false) }
             }
-            evaluateUpsideOpportunities(triggerNotifications = true)
-            enrichTopPicksWithLiveDepth(forceRefresh = false)
+
+            if (isActive && _uiState.value.analyses.isNotEmpty()) {
+                evaluateUpsideOpportunities(triggerNotifications = true)
+                enrichTopPicksWithLiveDepth(forceRefresh = false)
+            }
         }
     }
 
     fun stopFullCatalogScan() {
         fullScanJob?.cancel()
         fullScanJob = null
-        _uiState.update { it.copy(isFullCatalogScanning = false) }
+        _uiState.update {
+            it.copy(
+                isFullCatalogScanning = false,
+                fullScanStatusMessage = "Tarama durduruldu (${it.analyses.size} hisse yüklendi)."
+            )
+        }
     }
 
     fun runAiStockPrediction() {
@@ -632,6 +800,7 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                         state.copy(cachedAiPredictions = updatedCache)
                     }
                 }
+                evaluateDailyTopThreeAndJournal()
             } catch (e: TimeoutCancellationException) {
                 Log.e("BistViewModel", "AI stock prediction timed out for $symbol", e)
                 _uiState.update { state ->
@@ -1152,8 +1321,26 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             previousClose = prevClose,
             turnoverTl = newTurnover
         )
+        val roundedPrice = TechnicalAnalysisEngine.roundPrice(newPrice)
+        val validatedLevels = TechnicalAnalysisEngine.validateLevels(
+            currentPrice = roundedPrice,
+            atr14 = existing.atr14,
+            levels = existing.levels
+        )
+        val validatedPlan = TechnicalAnalysisEngine.validateTradePlan(
+            currentPrice = roundedPrice,
+            atr14 = existing.atr14,
+            plan = existing.tradePlan,
+            levels = validatedLevels,
+            riskProfile = existing.riskProfile
+        )
+        val validatedDaily = TechnicalAnalysisEngine.validateDailySetup(
+            currentPrice = roundedPrice,
+            atr14 = existing.atr14,
+            setup = existing.dailySetup
+        )
         return existing.copy(
-            currentPrice = TechnicalAnalysisEngine.roundPrice(newPrice),
+            currentPrice = roundedPrice,
             previousClose = TechnicalAnalysisEngine.roundPrice(prevClose),
             changeAmount = diff,
             changePercent = pct,
@@ -1162,6 +1349,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             volume = newVol,
             turnoverTl = newTurnover,
             netMoneyFlowTl = newNetFlow,
+            levels = validatedLevels,
+            tradePlan = validatedPlan,
+            dailySetup = validatedDaily,
             lastUpdatedMillis = live.fetchedAtMillis
         )
     }
@@ -1344,58 +1534,168 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun evaluateUpsideOpportunities(triggerNotifications: Boolean) {
-        val state = _uiState.value
-        if (state.analyses.isEmpty()) return
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.analyses.isEmpty()) return
 
-        val fundamentalsMap = state.topPickFundamentals +
-            (state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
-        val now = System.currentTimeMillis()
-        val result = UpsideOpportunityEngine.evaluate(
-            analyses = state.analyses.values,
-            masterReports = state.topPickMasterReports,
-            depths = state.topPickDepths,
-            fundamentalsBySymbol = fundamentalsMap,
-            macro = state.macroSnapshot,
-            minUpsidePct = state.settings.minUpsideAlertPct,
-            requireStabilityConfirmation = state.settings.requireStabilityConfirmation,
-            previousHistory = stabilityHistory,
-            nowMillis = now
-        )
-        stabilityHistory = result.updatedHistory
+        evaluateOpportunitiesJob?.cancel()
+        evaluateOpportunitiesJob = viewModelScope.launch {
+            try {
+                val analysesSnapshot = stateSnapshot.analyses.values.toList()
+                val masterReportsSnapshot = stateSnapshot.topPickMasterReports
+                val depthsSnapshot = stateSnapshot.topPickDepths
+                val fundamentalsMap = stateSnapshot.topPickFundamentals +
+                    (stateSnapshot.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
+                val macroSnapshot = stateSnapshot.macroSnapshot
+                val settingsSnapshot = stateSnapshot.settings
+                val prevHistory = stabilityHistory
+                val now = System.currentTimeMillis()
 
-        var newBannerOpportunity: UpsideOpportunity? = null
-        if (triggerNotifications && state.settings.upsideAlertsEnabled && result.opportunities.isNotEmpty()) {
-            val eligible = UpsideOpportunityEngine.filterNotifyEligible(
-                opportunities = result.opportunities,
-                lastNotifiedAtBySymbol = inMemoryCooldowns,
-                nowMillis = now,
-                cooldownMillis = 30 * 60 * 1000L,
-                maxBatch = 2
-            )
-            if (eligible.isNotEmpty()) {
-                val ctx = getApplication<Application>().applicationContext
-                val sentSymbols = mutableListOf<String>()
-                for (opp in eligible) {
-                    inMemoryCooldowns[opp.symbol] = now
-                    sentSymbols += opp.symbol
-                    if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
-                        UpsideNotificationHelper.notifyOpportunity(ctx, opp)
+                // Run multi-layer opportunity scoring off the main thread so 500+ stock scans never freeze UI
+                val result = withContext(Dispatchers.Default) {
+                    UpsideOpportunityEngine.evaluate(
+                        analyses = analysesSnapshot,
+                        masterReports = masterReportsSnapshot,
+                        depths = depthsSnapshot,
+                        fundamentalsBySymbol = fundamentalsMap,
+                        macro = macroSnapshot,
+                        minUpsidePct = settingsSnapshot.minUpsideAlertPct,
+                        requireStabilityConfirmation = settingsSnapshot.requireStabilityConfirmation,
+                        previousHistory = prevHistory,
+                        nowMillis = now
+                    )
+                }
+                stabilityHistory = result.updatedHistory
+
+                var newBannerOpportunity: UpsideOpportunity? = null
+                if (triggerNotifications && settingsSnapshot.upsideAlertsEnabled && result.opportunities.isNotEmpty()) {
+                    val eligible = UpsideOpportunityEngine.filterNotifyEligible(
+                        opportunities = result.opportunities,
+                        lastNotifiedAtBySymbol = inMemoryCooldowns,
+                        nowMillis = now,
+                        cooldownMillis = 30 * 60 * 1000L,
+                        maxBatch = 2
+                    )
+                    if (eligible.isNotEmpty()) {
+                        val ctx = getApplication<Application>().applicationContext
+                        val sentSymbols = mutableListOf<String>()
+                        for (opp in eligible) {
+                            inMemoryCooldowns[opp.symbol] = now
+                            sentSymbols += opp.symbol
+                            if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
+                                UpsideNotificationHelper.notifyOpportunity(ctx, opp)
+                            }
+                        }
+                        newBannerOpportunity = eligible.first()
+                        preferences.recordNotifiedSymbols(sentSymbols, now)
                     }
                 }
-                newBannerOpportunity = eligible.first()
-                viewModelScope.launch {
-                    preferences.recordNotifiedSymbols(sentSymbols, now)
+
+                _uiState.update { current ->
+                    current.copy(
+                        upsideOpportunities = result.opportunities,
+                        activeAlertBanner = newBannerOpportunity ?: current.activeAlertBanner
+                    )
                 }
+                evaluateDailyTopThreeAndJournal()
+                tickMicroBot()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BistViewModel", "evaluateUpsideOpportunities failed safely", e)
             }
         }
+    }
 
-        _uiState.update { current ->
-            current.copy(
-                upsideOpportunities = result.opportunities,
-                activeAlertBanner = newBannerOpportunity ?: current.activeAlertBanner
+    private fun evaluateDailyTopThreeAndJournal() {
+        val stateSnapshot = _uiState.value
+        if (stateSnapshot.analyses.isEmpty()) return
+
+        dailyTopThreeJob?.cancel()
+        dailyTopThreeJob = viewModelScope.launch {
+            try {
+                val analysesMap = stateSnapshot.analyses
+                val bist100 = stateSnapshot.bist100
+                val aiPredictions = stateSnapshot.cachedAiPredictions
+                val masterReports = stateSnapshot.topPickMasterReports
+                val currentJournal = stateSnapshot.dailyPickJournal
+                val now = System.currentTimeMillis()
+
+                val (topThreeResult, updatedJournal) = withContext(Dispatchers.Default) {
+                    val result = DailyTopThreeEngine.evaluate(
+                        analyses = analysesMap.values,
+                        bist100 = bist100,
+                        aiPredictions = aiPredictions,
+                        masterReports = masterReports
+                    )
+                    val withNewPicks = DailyPickOutcomeEvaluator.recordPicks(
+                        current = currentJournal,
+                        picks = result.picks,
+                        nowMillis = now
+                    )
+                    val graded = DailyPickOutcomeEvaluator.evaluateOutcomes(
+                        current = withNewPicks,
+                        analysesBySymbol = analysesMap,
+                        nowMillis = now
+                    )
+                    result to graded
+                }
+
+                _uiState.update { current ->
+                    current.copy(
+                        dailyTopThree = topThreeResult,
+                        dailyPickJournal = updatedJournal
+                    )
+                }
+                if (updatedJournal != currentJournal) {
+                    pickJournalRepository.save(updatedJournal)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("BistViewModel", "evaluateDailyTopThreeAndJournal failed safely", e)
+            }
+        }
+    }
+
+    private suspend fun gradePendingHistoricalPicks(
+        savedJournal: DailyPickJournalSnapshot,
+        profile: RiskProfile
+    ) {
+        val todayKey = DailyPickOutcomeEvaluator.istanbulDateKey(System.currentTimeMillis())
+        val pendingSymbols = savedJournal.records
+            .filter {
+                (it.status == PickOutcomeStatus.PENDING || it.status == PickOutcomeStatus.OPEN_NEXT_DAY) &&
+                    it.dateKey < todayKey
+            }
+            .map { it.symbol }
+            .distinct()
+            .take(15)
+        if (pendingSymbols.isEmpty()) return
+
+        val fetched = runCatching {
+            repository.analyzeBatch(
+                symbols = pendingSymbols,
+                timeframe = AnalysisTimeframe.SWING,
+                riskProfile = profile,
+                forceRefresh = false,
+                isBulkScan = true
+            )
+        }.getOrDefault(emptyList())
+        if (fetched.isEmpty()) return
+
+        val fetchedMap = fetched.associateBy { it.symbol }
+        val latestJournal = _uiState.value.dailyPickJournal
+        val graded = withContext(Dispatchers.Default) {
+            DailyPickOutcomeEvaluator.evaluateOutcomes(
+                current = latestJournal,
+                analysesBySymbol = _uiState.value.analyses + fetchedMap,
+                nowMillis = System.currentTimeMillis()
             )
         }
-        tickMicroBot()
+        if (graded != latestJournal) {
+            _uiState.update { it.copy(dailyPickJournal = graded) }
+            pickJournalRepository.save(graded)
+        }
     }
 
     fun setMicroBotRunning(running: Boolean) {
@@ -1528,26 +1828,30 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val bot = state.botState
         if (!bot.config.isRunning && bot.openPositions.isEmpty()) return
 
-        val fundamentalsMap = state.topPickFundamentals +
-            (state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
-        val outcome = MicroScalpBotEngine.processLiveTick(
-            snapshot = bot,
-            analyses = state.analyses,
-            masterReports = state.topPickMasterReports,
-            depths = state.topPickDepths,
-            macro = state.macroSnapshot,
-            fundamentalsBySymbol = fundamentalsMap
-        )
-        if (outcome.snapshot != bot) {
-            _uiState.update { it.copy(botState = outcome.snapshot) }
-            val ctx = getApplication<Application>().applicationContext
-            if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
-                outcome.newlyOpened.forEach { UpsideNotificationHelper.notifyBotTradeOpened(ctx, it) }
-                outcome.newlyClosed.forEach { UpsideNotificationHelper.notifyBotTradeClosed(ctx, it) }
+        try {
+            val fundamentalsMap = state.topPickFundamentals +
+                (state.detailFundamentals?.let { mapOf(it.symbol to it) } ?: emptyMap())
+            val outcome = MicroScalpBotEngine.processLiveTick(
+                snapshot = bot,
+                analyses = state.analyses,
+                masterReports = state.topPickMasterReports,
+                depths = state.topPickDepths,
+                macro = state.macroSnapshot,
+                fundamentalsBySymbol = fundamentalsMap
+            )
+            if (outcome.snapshot != bot) {
+                _uiState.update { it.copy(botState = outcome.snapshot) }
+                val ctx = getApplication<Application>().applicationContext
+                if (UpsideNotificationHelper.hasNotificationPermission(ctx)) {
+                    outcome.newlyOpened.forEach { UpsideNotificationHelper.notifyBotTradeOpened(ctx, it) }
+                    outcome.newlyClosed.forEach { UpsideNotificationHelper.notifyBotTradeClosed(ctx, it) }
+                }
+                viewModelScope.launch {
+                    botRepository.save(outcome.snapshot)
+                }
             }
-            viewModelScope.launch {
-                botRepository.save(outcome.snapshot)
-            }
+        } catch (e: Exception) {
+            Log.e("BistViewModel", "tickMicroBot failed safely", e)
         }
     }
 
@@ -1555,20 +1859,24 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         val loadedSymbols = _uiState.value.analyses.keys.toList()
         if (loadedSymbols.isNotEmpty()) {
             viewModelScope.launch {
-                val updated = repository.analyzeBatch(
-                    symbols = loadedSymbols,
-                    timeframe = AnalysisTimeframe.SWING,
-                    riskProfile = profile,
-                    forceRefresh = false
-                )
-                if (updated.isNotEmpty()) {
-                    _uiState.update { state ->
-                        val map = state.analyses.toMutableMap()
-                        updated.forEach { map[it.symbol] = it }
-                        state.copy(analyses = map)
+                val isLarge = loadedSymbols.size > 40
+                for (chunk in loadedSymbols.chunked(20)) {
+                    val updated = repository.analyzeBatch(
+                        symbols = chunk,
+                        timeframe = AnalysisTimeframe.SWING,
+                        riskProfile = profile,
+                        forceRefresh = false,
+                        isBulkScan = isLarge
+                    )
+                    if (updated.isNotEmpty()) {
+                        _uiState.update { state ->
+                            val map = state.analyses.toMutableMap()
+                            updated.forEach { map[it.symbol] = it }
+                            state.copy(analyses = map)
+                        }
                     }
-                    evaluateUpsideOpportunities(triggerNotifications = false)
                 }
+                evaluateUpsideOpportunities(triggerNotifications = false)
             }
         }
         val activeSymbol = _uiState.value.selectedSymbol

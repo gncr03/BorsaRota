@@ -47,9 +47,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.FinalConsensusEngine
+import com.example.model.FinalConsensusDecision
 import com.example.model.MarketIndexQuote
 import com.example.model.RiskProfile
 import com.example.model.SignalAction
+import com.example.model.SimpleVerdict
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.theme.LocalMarketColors
@@ -78,25 +81,60 @@ fun signalContainerColor(action: SignalAction): Color {
 }
 
 @Composable
-fun SignalBadge(
-    action: SignalAction,
+fun simpleVerdictAccentColor(verdict: SimpleVerdict): Color {
+    val marketColors = LocalMarketColors.current
+    return when (verdict) {
+        SimpleVerdict.AL -> marketColors.bullish
+        SimpleVerdict.BEKLE -> marketColors.neutral
+        SimpleVerdict.SAT -> marketColors.bearish
+    }
+}
+
+@Composable
+fun simpleVerdictContainerColor(verdict: SimpleVerdict): Color {
+    val marketColors = LocalMarketColors.current
+    return when (verdict) {
+        SimpleVerdict.AL -> marketColors.bullishContainer
+        SimpleVerdict.BEKLE -> marketColors.neutralContainer
+        SimpleVerdict.SAT -> marketColors.bearishContainer
+    }
+}
+
+@Composable
+fun SimpleVerdictBadge(
+    verdict: SimpleVerdict,
+    score100: Int? = null,
     modifier: Modifier = Modifier
 ) {
-    val accent = signalAccentColor(action)
-    val container = signalContainerColor(action)
+    val accent = simpleVerdictAccentColor(verdict)
+    val container = simpleVerdictContainerColor(verdict)
+    val labelText = if (score100 != null) "${verdict.label} • $score100" else verdict.label
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(container)
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
             .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
         Text(
-            text = action.label,
+            text = labelText,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = accent
         )
     }
+}
+
+@Composable
+fun SignalBadge(
+    action: SignalAction,
+    modifier: Modifier = Modifier
+) {
+    val verdict = when (action) {
+        SignalAction.STRONG_BUY, SignalAction.BUY -> SimpleVerdict.AL
+        SignalAction.HOLD -> SimpleVerdict.BEKLE
+        SignalAction.SELL, SignalAction.STRONG_SELL -> SimpleVerdict.SAT
+    }
+    SimpleVerdictBadge(verdict = verdict, modifier = modifier)
 }
 
 @Composable
@@ -327,7 +365,7 @@ fun Bist100HeaderCard(
                 Text(
                     text = "$buyCount Alım Fırsatı",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = marketColors.bullish
+                    color = if (buyCount > 0) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -340,9 +378,11 @@ fun StockScanCard(
     isFavorite: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
+    finalDecision: FinalConsensusDecision? = null,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
+    val decision = finalDecision ?: FinalConsensusEngine.synthesize(analysis = analysis)
     val isUp = analysis.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
     val plan = analysis.tradePlan
@@ -354,8 +394,8 @@ fun StockScanCard(
             .background(MaterialTheme.colorScheme.surface)
             .border(
                 width = 1.dp,
-                color = if (plan.isCurrentlyInBuyZone) {
-                    marketColors.bullish.copy(alpha = 0.45f)
+                color = if (decision.isOpportunity) {
+                    marketColors.bullish.copy(alpha = 0.50f)
                 } else {
                     marketColors.cardBorder
                 },
@@ -380,7 +420,10 @@ fun StockScanCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    SignalBadge(action = analysis.action)
+                    SimpleVerdictBadge(
+                        verdict = decision.simpleDecision,
+                        score100 = decision.finalScore100
+                    )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -464,18 +507,25 @@ fun StockScanCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val statusText = decision.vetoReason ?: plan.entryStatusLabel
+            val statusColor = when {
+                decision.vetoReason != null -> marketColors.bearish
+                plan.isCurrentlyInBuyZone -> marketColors.bullish
+                plan.isCurrentlyAtSellTarget -> marketColors.neutral
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Text(
-                text = plan.entryStatusLabel,
+                text = statusText,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = when {
-                    plan.isCurrentlyInBuyZone -> marketColors.bullish
-                    plan.isCurrentlyAtSellTarget -> marketColors.neutral
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "RSI ${analysis.rsi14.toInt()}  •  R/Ö ${BistFormatters.formatRiskReward(plan.riskRewardTp1)}",
-                style = NumericLabelStyle.copy(fontSize = 11.sp),
+                text = "RSI ${analysis.rsi14.toInt()} • MFI ${analysis.mfi14.toInt()} • R/Ö ${BistFormatters.formatRiskReward(plan.riskRewardTp1)}",
+                style = NumericLabelStyle.copy(fontSize = 10.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

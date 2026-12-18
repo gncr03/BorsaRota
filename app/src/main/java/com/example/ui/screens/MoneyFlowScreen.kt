@@ -45,13 +45,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.model.FinalConsensusDecision
 import com.example.model.StockAnalysis
 import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.FlowCategory
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MarketErrorCard
-import com.example.ui.components.SignalBadge
+import com.example.ui.components.SimpleVerdictBadge
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
 import com.example.ui.theme.NumericLabelStyle
@@ -198,6 +199,7 @@ fun MoneyFlowScreen(
                     rank = index + 1,
                     category = uiState.selectedFlowCategory,
                     analysis = analysis,
+                    finalDecision = uiState.finalDecisionFor(analysis),
                     maxMetricValue = maxMetricValue,
                     onClick = { onOpenStock(analysis.symbol) }
                 )
@@ -388,6 +390,7 @@ private fun FlowRankCard(
     rank: Int,
     category: FlowCategory,
     analysis: StockAnalysis,
+    finalDecision: FinalConsensusDecision,
     maxMetricValue: Double,
     onClick: () -> Unit
 ) {
@@ -464,7 +467,10 @@ private fun FlowRankCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    SignalBadge(action = analysis.action)
+                    SimpleVerdictBadge(
+                        verdict = finalDecision.simpleDecision,
+                        score100 = finalDecision.finalScore100
+                    )
                 }
                 Text(
                     text = analysis.displayName,

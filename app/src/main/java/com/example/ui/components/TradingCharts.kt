@@ -489,7 +489,8 @@ fun SignalScoreGauge(
     score: Int,
     actionLabel: String,
     accentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitleText: String? = null
 ) {
     val marketColors = LocalMarketColors.current
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -571,7 +572,7 @@ fun SignalScoreGauge(
                 color = accentColor
             )
             Text(
-                text = "Skor ${if (score > 0) "+$score" else score}",
+                text = subtitleText ?: "Skor ${if (score > 0) "+$score" else score}",
                 style = NumericLabelStyle.copy(fontSize = 11.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

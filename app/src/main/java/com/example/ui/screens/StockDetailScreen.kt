@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,9 +69,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.FinalConsensusEngine
 import com.example.model.AiPredictionUiState
 import com.example.model.AnalysisTimeframe
 import com.example.model.CompanyFundamentals
+import com.example.model.ConsensusAlignment
+import com.example.model.FinalConsensusDecision
 import com.example.model.IndicatorReading
 import com.example.model.IndicatorSignal
 import com.example.model.MarketDepthProfile
@@ -238,6 +243,14 @@ fun StockDetailScreen(
         val depthItemIdx = if (hasMaster) 5 else 4
         val chartItemIdx = if (hasMaster) 11 else 10
         val calcItemIdx = if (hasMaster) 13 else 12
+        val aiPrediction = (aiState as? AiPredictionUiState.Success)?.prediction
+        val finalConsensus = remember(data, masterReport, aiPrediction) {
+            FinalConsensusEngine.synthesize(
+                analysis = data,
+                masterReport = masterReport,
+                aiPrediction = aiPrediction
+            )
+        }
 
         LazyColumn(
             state = listState,
@@ -245,16 +258,23 @@ fun StockDetailScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 0. Live Flashing Price + Signal Gauge Hero
+            // 0. Live Flashing Price + Unified Final Consensus Gauge Hero
             item(key = "price_hero") {
                 PriceAndGaugeHero(
                     analysis = data,
+                    consensus = finalConsensus,
                     priceTickDirection = priceTickDirection,
                     livePulseCount = livePulseCount,
                     autoRefreshEnabled = autoRefreshEnabled,
                     isSyncing = isLoading || isDepthLoading,
                     secondsUntilNextRefresh = secondsUntilNextRefresh,
-                    onRefresh = onRetry
+                    onRefresh = onRetry,
+                    onTapAiPillar = {
+                        if (!finalConsensus.includesAi) {
+                            onRunAiPrediction()
+                        }
+                        scope.launch { listState.animateScrollToItem(aiItemIdx) }
+                    }
                 )
             }
 
@@ -485,17 +505,19 @@ fun StockDetailScreen(
 @Composable
 private fun PriceAndGaugeHero(
     analysis: StockAnalysis,
+    consensus: FinalConsensusDecision,
     priceTickDirection: PriceTickDirection,
     livePulseCount: Int,
     autoRefreshEnabled: Boolean,
     isSyncing: Boolean,
     secondsUntilNextRefresh: Int,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onTapAiPillar: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     val isUp = analysis.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
-    val accent = signalAccentColor(analysis.action)
+    val accent = signalAccentColor(consensus.action)
 
     var activeFlash by remember(analysis.symbol) { mutableStateOf(PriceTickDirection.UNCHANGED) }
     LaunchedEffect(livePulseCount) {
@@ -524,82 +546,223 @@ private fun PriceAndGaugeHero(
         label = "live_price_flash_border"
     )
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.2.dp, priceFlashBorder, RoundedCornerShape(20.dp))
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(16.dp)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(priceFlashBg)
-                    .padding(horizontal = if (activeFlash != PriceTickDirection.UNCHANGED) 6.dp else 0.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = BistFormatters.formatTl(analysis.currentPrice),
-                    style = NumericDisplayStyle,
-                    color = when (activeFlash) {
-                        PriceTickDirection.UP -> marketColors.bullish
-                        PriceTickDirection.DOWN -> marketColors.bearish
-                        PriceTickDirection.UNCHANGED -> MaterialTheme.colorScheme.onSurface
-                    }
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isUp) marketColors.bullishContainer else marketColors.bearishContainer
+                        .background(priceFlashBg)
+                        .padding(
+                            horizontal = if (activeFlash != PriceTickDirection.UNCHANGED) 6.dp else 0.dp,
+                            vertical = 2.dp
                         )
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (isUp) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
-                        contentDescription = null,
-                        tint = changeColor,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = BistFormatters.formatPercent(analysis.changePercent),
-                        style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold),
-                        color = changeColor
+                        text = BistFormatters.formatTl(analysis.currentPrice),
+                        style = NumericDisplayStyle,
+                        color = when (activeFlash) {
+                            PriceTickDirection.UP -> marketColors.bullish
+                            PriceTickDirection.DOWN -> marketColors.bearish
+                            PriceTickDirection.UNCHANGED -> MaterialTheme.colorScheme.onSurface
+                        }
                     )
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isUp) marketColors.bullishContainer else marketColors.bearishContainer
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (isUp) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
+                            contentDescription = null,
+                            tint = changeColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = BistFormatters.formatPercent(analysis.changePercent),
+                            style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold),
+                            color = changeColor
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(7.dp))
+                LiveSyncStatusPill(
+                    autoRefreshEnabled = autoRefreshEnabled,
+                    isSyncing = isSyncing,
+                    secondsUntilNext = secondsUntilNextRefresh,
+                    lastSyncedMillis = analysis.lastUpdatedMillis,
+                    onClick = onRefresh
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Gün İçi: ${BistFormatters.formatPricePlain(analysis.dayLow)} – ${BistFormatters.formatPricePlain(analysis.dayHigh)} ₺",
+                    style = NumericLabelStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Spacer(modifier = Modifier.height(7.dp))
-            LiveSyncStatusPill(
-                autoRefreshEnabled = autoRefreshEnabled,
-                isSyncing = isSyncing,
-                secondsUntilNext = secondsUntilNextRefresh,
-                lastSyncedMillis = analysis.lastUpdatedMillis,
-                onClick = onRefresh
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Gün İçi: ${BistFormatters.formatPricePlain(analysis.dayLow)} – ${BistFormatters.formatPricePlain(analysis.dayHigh)} ₺",
-                style = NumericLabelStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+
+            SignalScoreGauge(
+                score = consensus.consensusScore,
+                actionLabel = consensus.simpleDecision.label,
+                accentColor = accent,
+                subtitleText = "Skor ${consensus.finalScore100}/100",
+                modifier = Modifier.testTag("hero_consensus_gauge")
             )
         }
 
-        SignalScoreGauge(
-            score = analysis.score,
-            actionLabel = analysis.action.label,
-            accentColor = accent
-        )
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = marketColors.cardBorder.copy(alpha = 0.7f))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Unified Authoritative Consensus Strip (Single Source of Truth: AL / BEKLE / SAT)
+        val alignmentColor = when (consensus.alignment) {
+            ConsensusAlignment.FULL_AGREEMENT -> marketColors.bullish
+            ConsensusAlignment.PARTIAL_AGREEMENT -> marketColors.neutral
+            ConsensusAlignment.CONFLICT_RESOLVED -> marketColors.bearish
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(accent.copy(alpha = 0.08f))
+                .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("final_consensus_banner")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "${consensus.sourceBadge}: ${consensus.simpleDecision.label}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "Güven %${consensus.confidencePct}",
+                    style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            if (consensus.vetoReason != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(marketColors.bearishContainer)
+                        .border(1.dp, marketColors.bearish.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("conflict_signal_badge"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WarningAmber,
+                        contentDescription = null,
+                        tint = marketColors.bearish,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = consensus.vetoReason,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = marketColors.bearish
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = consensus.alignment.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp
+                    ),
+                    color = alignmentColor
+                )
+            }
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                text = consensus.alignmentSummary,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val activeInputs = buildList {
+                add("Teknik")
+                if (consensus.masterLabel != null) add("7 Katman")
+                if (consensus.includesAi) add("Yapay Zeka")
+            }.joinToString(" • ")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .border(0.8.dp, marketColors.cardBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Aktif Girdiler: $activeInputs",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!consensus.includesAi) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "AI Teyit Al",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.5.sp
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable(onClick = onTapAiPillar)
+                            .testTag("consensus_ai_pillar_chip")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -701,7 +864,7 @@ private fun TradePlanHeroCard(
     val riskPct = if (isDailyMode) daily.stopRiskPct else plan.riskPct
     val rr1 = if (isDailyMode) daily.riskReward1 else plan.riskRewardTp1
     val rr2 = if (isDailyMode) daily.riskReward2 else plan.riskRewardTp2
-    val statusBadge = if (isDailyMode) daily.verdict.label else plan.entryStatusLabel
+    val statusBadge = if (isDailyMode) "Gün İçi Plan" else plan.entryStatusLabel
     val noteText = if (isDailyMode) daily.dailyNote else analysis.summaryText
 
     val bgBrush = Brush.verticalGradient(

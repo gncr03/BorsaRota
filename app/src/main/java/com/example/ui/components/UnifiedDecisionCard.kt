@@ -104,7 +104,7 @@ fun UnifiedDecisionCard(
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
                     Text(
-                        text = "Birleşik Gerçek Analiz",
+                        text = "7 Katmanlı Veri Girdisi",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -127,33 +127,34 @@ fun UnifiedDecisionCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Verdict Banner
+        // Layer Input Context Strip (feeds top Nihai Karar, does not emit a separate verdict)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(verdictContainer)
-                .border(1.dp, verdictAccent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer)
+                .border(1.dp, marketColors.cardBorder, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = report.verdict.label,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = verdictAccent
+                    text = "Nihai Karara Katkı Sağlayan Katman Özeti",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = report.verdict.shortHint,
+                    text = "Üstteki tek Nihai Karar (AL / BEKLE / SAT) bu verilerle hesaplanır.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "R/Ö ${BistFormatters.formatRiskReward(report.refinedRiskReward)}",
                 style = NumericLabelStyle.copy(fontWeight = FontWeight.Bold),
-                color = verdictAccent
+                color = MaterialTheme.colorScheme.primary
             )
         }
 

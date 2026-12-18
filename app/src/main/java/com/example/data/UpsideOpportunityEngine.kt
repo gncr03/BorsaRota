@@ -67,26 +67,32 @@ object UpsideOpportunityEngine {
                 )
             }
 
-            // Guard 1: Anti-chase, SPK/VBTS regulatory warning, severe net-loss, & high-risk setups
+            val consensus = FinalConsensusEngine.synthesize(
+                analysis = analysis,
+                masterReport = report,
+                aiPrediction = null
+            )
+
+            // Guard 1: Single Source of Truth + Anti-chase, SPK/VBTS regulatory warning, severe net-loss, & high-risk setups
             val isFundamentalRisky = fundamentals != null && (
                 fundamentals.hasSpkWarning ||
                     (fundamentals.isNetLossCompany && fundamentals.financialHealthScore < 42)
                 )
             val isChasedOrRisky = isFundamentalRisky ||
+                !consensus.isOpportunity ||
                 report.verdict == MasterVerdict.HIGH_RISK_AVOID ||
                 analysis.preBreakout.stage == BreakoutStage.OVEREXTENDED ||
-                analysis.dailySetup.verdict == DailyVerdict.AVOID ||
-                analysis.changePercent >= 6.0 ||
-                analysis.rsi14 >= 74.0
+                analysis.dailySetup.verdict == DailyVerdict.AVOID
 
             // Guard 2: Minimum liquidity so the setup is actually tradeable on BIST
             val hasHealthyLiquidity = analysis.turnoverTl >= 10_000_000.0 || analysis.volume >= 250_000L
 
-            // Guard 3: Realistic structural Target 1 & Target 2 upside from live price
+            // Guard 3: Realistic structural Target 1 & Target 2 upside from live price (strictly > price)
             val target1 = maxOf(report.refinedTarget1, analysis.tradePlan.target1)
             val target2 = TechnicalAnalysisEngine.roundPrice(
                 maxOf(report.refinedTarget2, analysis.tradePlan.target2, target1 * 1.015)
             )
+            val validLevels = report.refinedStopLoss < price && target1 > price && target2 > target1
             val upsideTp1Pct = ((target1 - price) / price) * 100.0
             val upsideTp2Pct = ((target2 - price) / price) * 100.0
 
@@ -101,6 +107,7 @@ object UpsideOpportunityEngine {
 
             val minRequiredAligned = if (activePillars >= 6) 4 else 2
             val rawQualifies = !isChasedOrRisky &&
+                validLevels &&
                 hasHealthyLiquidity &&
                 hasPositiveMomentum &&
                 upsideTp1Pct >= safeMinUpside &&
@@ -143,7 +150,8 @@ object UpsideOpportunityEngine {
                 if (fundamentals.financialHealthScore >= 64 && !fundamentals.isNetLossCompany) stability += 4.0
                 if (fundamentals.businessDealsScore >= 60) stability += 4.0
             }
-            val stabilityScore = stability.roundToInt().coerceIn(10, 98)
+            val safeStability = if (stability.isFinite()) stability else 50.0
+            val stabilityScore = safeStability.roundToInt().coerceIn(10, 98)
 
             val grade = when {
                 (nextConsecutive >= 2 && stabilityScore >= 66) ||
@@ -161,11 +169,14 @@ object UpsideOpportunityEngine {
                 continue
             }
 
+            val safeUpsideTp1 = if (upsideTp1Pct.isFinite()) upsideTp1Pct else 0.0
+            val safeUpsideTp2 = if (upsideTp2Pct.isFinite()) upsideTp2Pct else safeUpsideTp1
+
             val reasonSummary = buildReasonSummary(
                 analysis = analysis,
                 report = report,
                 fundamentals = fundamentals,
-                upsideTp1Pct = upsideTp1Pct,
+                upsideTp1Pct = safeUpsideTp1,
                 alignedPillars = alignedPillars,
                 totalPillars = activePillars
             )
@@ -175,23 +186,23 @@ object UpsideOpportunityEngine {
                 displayName = analysis.displayName,
                 sector = analysis.sector,
                 currentPrice = price,
-                changePercent = analysis.changePercent,
+                changePercent = if (analysis.changePercent.isFinite()) analysis.changePercent else 0.0,
                 entryLow = report.refinedEntryLow,
                 entryHigh = report.refinedEntryHigh,
                 target1 = target1,
                 target2 = target2,
                 stopLoss = report.refinedStopLoss,
-                upsideTp1Pct = upsideTp1Pct,
-                upsideTp2Pct = upsideTp2Pct,
-                riskReward = report.refinedRiskReward,
+                upsideTp1Pct = safeUpsideTp1,
+                upsideTp2Pct = safeUpsideTp2,
+                riskReward = if (report.refinedRiskReward.isFinite()) report.refinedRiskReward else 0.0,
                 masterScore = report.masterScore,
                 stabilityScore = stabilityScore,
                 stabilityGrade = grade,
                 consecutiveConfirmations = nextConsecutive,
                 alignedPillarCount = alignedPillars,
                 totalPillarCount = activePillars,
-                turnoverTl = analysis.turnoverTl,
-                netMoneyFlowTl = analysis.netMoneyFlowTl,
+                turnoverTl = if (analysis.turnoverTl.isFinite()) analysis.turnoverTl else 0.0,
+                netMoneyFlowTl = if (analysis.netMoneyFlowTl.isFinite()) analysis.netMoneyFlowTl else 0.0,
                 summaryReason = reasonSummary,
                 detectedAtMillis = nowMillis
             )
@@ -201,7 +212,8 @@ object UpsideOpportunityEngine {
             compareByDescending<UpsideOpportunity> { it.stabilityGrade == StabilityGrade.CONFIRMED_STABLE }
                 .thenByDescending { it.stabilityScore }
                 .thenByDescending { it.masterScore }
-                .thenByDescending { it.upsideTp1Pct }
+                .thenByDescending { if (it.upsideTp1Pct.isFinite()) it.upsideTp1Pct else -1e9 }
+                .thenBy { it.symbol }
         )
 
         return EvaluationResult(

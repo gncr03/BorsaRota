@@ -73,7 +73,7 @@ class AiStockAdvisorService(
             1. Sadece sana verilen canlı verilere dayan; veri uydurma.
             2. SPK tedbiri, brüt takas, soruşturma, sürekli net zarar veya zayıf bilanço varsa güven puanını düşür ve aşırı iyimser AL verme; riskleri açıkça belirt.
             3. Yükseliş gerçekleşmiş ve aşırı uzamış (RSI > 74, dirençte yorulma) hisselerde kovalama uyarısı yap (BEKLE veya SAT); yükseliş öncesi sıkışma, sessiz birikim, pozitif para akışı ve iş anlaşması destekli yapıları öne çıkar.
-            4. Giriş bandı, 1. hedef, 2. hedef ve stop-loss fiyatlarını güncel fiyata ve destek/direnç/VWAP/ATR seviyelerine tutarlı ve gerçekçi ver.
+            4. Giriş bandı, 1. hedef, 2. hedef ve stop-loss fiyatlarını güncel fiyata ve destek/direnç/VWAP/ATR seviyelerine tutarlı ve gerçekçi ver. Kararın SAT veya GÜÇLÜ SAT ise entryLow-entryHigh aralığını yeniden alım için beklenecek alt destek bandı olarak ver ve actionPlan içinde satış/koruma disiplinini net yaz.
             5. Tüm metin alanlarını net, profesyonel, kısa ve anlaşılır Türkçe yaz.
             """.trimIndent()
         )

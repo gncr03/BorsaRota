@@ -50,17 +50,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.UserSettings
+import com.example.model.DailyPickJournalSnapshot
 import com.example.model.RiskProfile
+import com.example.ui.components.DailyPickPerformanceCard
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericLabelStyle
 
 @Composable
 fun StrategyScreen(
     settings: UserSettings,
+    dailyPickJournal: DailyPickJournalSnapshot,
     hasNotificationPermission: Boolean,
     notificationStatusMessage: String?,
     isCheckingUpdate: Boolean,
     updateStatusMessage: String?,
+    onOpenStock: (String) -> Unit,
     onSelectRiskProfile: (RiskProfile) -> Unit,
     onToggleDarkTheme: (Boolean) -> Unit,
     onToggleAutoRefresh: (Boolean) -> Unit,
@@ -94,6 +98,13 @@ fun StrategyScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        item(key = "daily_pick_performance") {
+            DailyPickPerformanceCard(
+                journal = dailyPickJournal,
+                onOpenStock = onOpenStock
+            )
         }
 
         item(key = "risk_profile_selector") {

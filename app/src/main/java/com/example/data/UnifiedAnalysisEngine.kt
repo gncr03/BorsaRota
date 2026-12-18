@@ -165,8 +165,15 @@ object UnifiedAnalysisEngine {
         // Pillar 7: Risk / Reward & Anti-Chase Discipline (0..100)
         val hasSpkWarning = fundamentals?.hasSpkWarning == true
         val isNetLoss = fundamentals?.isNetLossCompany == true
-        val isOverextended = analysis.changePercent >= 6.2 ||
-            analysis.rsi14 >= 74.0 ||
+        val distFromHighRatio = if (analysis.dayHigh.isFinite() && analysis.dayHigh > 0.0) {
+            ((analysis.dayHigh - price) / analysis.dayHigh).coerceAtLeast(0.0)
+        } else {
+            1.0
+        }
+        val isOverextended = analysis.changePercent > 4.0 ||
+            analysis.mfi14 > 78.0 ||
+            analysis.rsi14 > 72.0 ||
+            (distFromHighRatio <= 0.005 && analysis.changePercent > 3.0) ||
             pre.stage == BreakoutStage.OVEREXTENDED ||
             daily.verdict == DailyVerdict.AVOID
 
@@ -192,38 +199,42 @@ object UnifiedAnalysisEngine {
             )
             stopLoss = min(stopLoss, wallStop)
         }
+        val minStep = max(MarketDepthEngine.bistTickSize(price), price * 0.004)
         stopLoss = TechnicalAnalysisEngine.roundPrice(
-            stopLoss.coerceIn(entryLow * 0.93, entryLow - max(MarketDepthEngine.bistTickSize(price), atr * 0.35))
+            min(
+                stopLoss.coerceIn(entryLow * 0.93, entryLow - max(MarketDepthEngine.bistTickSize(price), atr * 0.35)),
+                price - max(minStep, atr * 0.45)
+            ).coerceAtLeast(0.01)
         )
 
-        val riskPerShare = (idealEntry - stopLoss).coerceAtLeast(price * 0.006)
-        var target1 = max(daily.target1, idealEntry + riskPerShare * 1.55)
+        val riskPerShare = max(price - stopLoss, price * 0.006)
+        var target1 = max(daily.target1, max(price, idealEntry) + riskPerShare * 1.55)
         if (strongestAskWall != null &&
-            strongestAskWall.price > entryHigh * 1.012 &&
+            strongestAskWall.price > max(price, entryHigh) * 1.012 &&
             strongestAskWall.price < target1
         ) {
             val frontRunWall = TechnicalAnalysisEngine.roundPrice(
                 strongestAskWall.price - MarketDepthEngine.bistTickSize(price)
             )
-            if ((frontRunWall - idealEntry) / riskPerShare >= 1.35) {
+            if ((frontRunWall - price) / riskPerShare >= 1.35) {
                 target1 = frontRunWall
             }
         }
         // Align upper target conservatively when SPK warning, net loss, or analyst ceiling caps upside
         if (fundamentals != null) {
             val analystTarget = fundamentals.analystTargetPrice
-            if (analystTarget != null && analystTarget > entryHigh * 1.015 && analystTarget < target1) {
+            if (analystTarget != null && analystTarget > max(price, entryHigh) * 1.015 && analystTarget < target1) {
                 target1 = TechnicalAnalysisEngine.roundPrice(target1 * 0.55 + analystTarget * 0.45)
             }
             if (hasSpkWarning || isNetLoss) {
-                target1 = TechnicalAnalysisEngine.roundPrice(min(target1, idealEntry + riskPerShare * 1.65))
+                target1 = TechnicalAnalysisEngine.roundPrice(min(target1, price + riskPerShare * 1.65))
             }
         }
-        target1 = TechnicalAnalysisEngine.roundPrice(max(target1, entryHigh * 1.012))
+        target1 = TechnicalAnalysisEngine.roundPrice(max(target1, max(price * 1.012, entryHigh * 1.012)))
         val target2 = TechnicalAnalysisEngine.roundPrice(
-            max(daily.target2, target1 + riskPerShare * 1.15)
+            max(daily.target2, target1 + max(riskPerShare * 1.15, minStep * 2.0))
         )
-        val refinedRR = ((target1 - idealEntry) / riskPerShare).coerceAtLeast(1.0)
+        val refinedRR = ((target1 - price) / riskPerShare).coerceAtLeast(1.0)
 
         var riskScore = 52.0
         riskScore += when {

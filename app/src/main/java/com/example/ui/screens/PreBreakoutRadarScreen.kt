@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.BreakoutStage
 import com.example.model.DailyVerdict
+import com.example.model.FinalConsensusDecision
+import com.example.model.HighOpportunityFilter
 import com.example.model.MarketDepthProfile
 import com.example.model.MasterDecisionReport
 import com.example.model.StockAnalysis
@@ -68,10 +71,17 @@ import com.example.ui.BistFormatters
 import com.example.ui.BistUiState
 import com.example.ui.RadarFilter
 import com.example.ui.components.AiPreBreakoutHunterCard
+import com.example.ui.components.DailyTopThreeEmptyCard
+import com.example.ui.components.DailyTopThreeHeaderCard
+import com.example.ui.components.DailyTopThreePickCard
+import com.example.ui.components.HighOpportunityCategoryHeader
+import com.example.ui.components.HighOpportunityStockCard
 import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MacroNewsPulseCard
 import com.example.ui.components.MarketErrorCard
+import com.example.ui.components.SimpleVerdictBadge
 import com.example.ui.components.UpsideOpportunitiesCard
+import com.example.ui.components.simpleVerdictAccentColor
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
 import com.example.ui.theme.NumericLabelStyle
@@ -82,6 +92,8 @@ import java.util.Locale
 fun PreBreakoutRadarScreen(
     uiState: BistUiState,
     onSelectFilter: (RadarFilter) -> Unit,
+    onSelectHighOpportunityFilter: (HighOpportunityFilter) -> Unit,
+    onToggleFavorite: (String) -> Unit,
     onOpenStock: (String) -> Unit,
     onRefresh: () -> Unit,
     onRefreshMacroNews: () -> Unit,
@@ -93,6 +105,8 @@ fun PreBreakoutRadarScreen(
 ) {
     val marketColors = LocalMarketColors.current
     val candidates = uiState.radarCandidates
+    val highOpportunityAll = uiState.highOpportunityList
+    val highOpportunityFiltered = uiState.filteredHighOpportunities
     val highReadinessCount = uiState.analyses.values.count {
         it.preBreakout.readinessScore >= 60 && it.preBreakout.stage != BreakoutStage.OVEREXTENDED
     }
@@ -110,6 +124,7 @@ fun PreBreakoutRadarScreen(
     ) {
         item(key = "radar_hero") {
             RadarHeroCard(
+                highOpportunityCount = highOpportunityAll.size,
                 highReadinessCount = highReadinessCount,
                 squeezeCount = squeezeCount,
                 avgUpsidePct = avgUpsidePct,
@@ -120,7 +135,8 @@ fun PreBreakoutRadarScreen(
                 autoRefreshEnabled = uiState.settings.autoRefreshEnabled,
                 secondsUntilNextRefresh = uiState.secondsUntilNextRefresh,
                 lastSyncedMillis = uiState.lastSyncedMillis,
-                onRefresh = onRefresh
+                onRefresh = onRefresh,
+                onOpenHighOpportunities = { onSelectFilter(RadarFilter.HIGH_OPPORTUNITY) }
             )
         }
 
@@ -153,6 +169,7 @@ fun PreBreakoutRadarScreen(
                     topPicks = uiState.topDailyPicks,
                     masterReports = uiState.topPickMasterReports,
                     depths = uiState.topPickDepths,
+                    decisionFor = { uiState.finalDecisionFor(it) },
                     onOpenStock = onOpenStock
                 )
             }
@@ -166,7 +183,7 @@ fun PreBreakoutRadarScreen(
             )
         }
 
-        if (uiState.analyses.size < uiState.catalogTotalCount) {
+        if (uiState.analyses.size < uiState.catalogTotalCount || uiState.fullScanStatusMessage != null) {
             item(key = "radar_full_scan_cta") {
                 Row(
                     modifier = Modifier
@@ -183,7 +200,12 @@ fun PreBreakoutRadarScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uiState.isFullCatalogScanning) {
-                                "Tüm BIST Taranıyor (${uiState.analyses.size}/${uiState.catalogTotalCount}) • Durdurmak için dokun"
+                                val progressHint = if (uiState.fullScanTotalCount > 0) {
+                                    " • ${uiState.fullScanProcessedCount}/${uiState.fullScanTotalCount}"
+                                } else {
+                                    ""
+                                }
+                                "Tüm BIST Taranıyor (${uiState.analyses.size} Hisse$progressHint) • Durdur"
                             } else {
                                 "Tüm BIST Hisselerini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount} Hisse)"
                             },
@@ -191,7 +213,8 @@ fun PreBreakoutRadarScreen(
                             color = marketColors.bullish
                         )
                         Text(
-                            text = "Yıldız, Ana ve Alt Pazar dahil tüm Borsa İstanbul hisselerinde yükseliş öncesini tara",
+                            text = uiState.fullScanStatusMessage
+                                ?: "Yıldız, Ana ve Alt Pazar dahil tüm Borsa İstanbul hisselerinde yüksek fırsat ve yükseliş öncesini tara",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -223,12 +246,21 @@ fun PreBreakoutRadarScreen(
             ) {
                 RadarFilter.entries.forEach { filter ->
                     val selected = uiState.selectedRadarFilter == filter
+                    val chipLabel = when (filter) {
+                        RadarFilter.DAILY_TOP_THREE -> "${filter.label} (${uiState.dailyTopThree.picks.size}/3)"
+                        RadarFilter.HIGH_OPPORTUNITY -> if (highOpportunityAll.isNotEmpty()) {
+                            "${filter.label} (${highOpportunityAll.size})"
+                        } else {
+                            filter.label
+                        }
+                        else -> filter.label
+                    }
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectFilter(filter) },
                         label = {
                             Text(
-                                text = filter.label,
+                                text = chipLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 )
@@ -241,6 +273,25 @@ fun PreBreakoutRadarScreen(
                         )
                     )
                 }
+            }
+        }
+
+        if (uiState.selectedRadarFilter == RadarFilter.DAILY_TOP_THREE && uiState.analyses.isNotEmpty()) {
+            item(key = "daily_top_three_header") {
+                DailyTopThreeHeaderCard(
+                    result = uiState.dailyTopThree,
+                    totalCatalogCount = uiState.catalogTotalCount
+                )
+            }
+        }
+
+        if (uiState.selectedRadarFilter == RadarFilter.HIGH_OPPORTUNITY && uiState.analyses.isNotEmpty()) {
+            item(key = "high_opportunity_header") {
+                HighOpportunityCategoryHeader(
+                    allItems = highOpportunityAll,
+                    selectedFilter = uiState.selectedHighOpportunityFilter,
+                    onSelectFilter = onSelectHighOpportunityFilter
+                )
             }
         }
 
@@ -271,6 +322,81 @@ fun PreBreakoutRadarScreen(
                     )
                 }
             }
+        } else if (uiState.selectedRadarFilter == RadarFilter.DAILY_TOP_THREE) {
+            if (uiState.dailyTopThree.picks.isEmpty()) {
+                item(key = "daily_top_three_empty") {
+                    DailyTopThreeEmptyCard(
+                        result = uiState.dailyTopThree,
+                        totalCatalogCount = uiState.catalogTotalCount,
+                        isFullScanning = uiState.isFullCatalogScanning,
+                        onScanAllBist = onScanAllBist
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = uiState.dailyTopThree.picks,
+                    key = { _, pick -> "daily_top_three_${pick.symbol}" }
+                ) { index, pick ->
+                    DailyTopThreePickCard(
+                        rank = index + 1,
+                        pick = pick,
+                        isFavorite = pick.symbol in uiState.settings.favoriteSymbols,
+                        onClick = { onOpenStock(pick.symbol) },
+                        onToggleFavorite = { onToggleFavorite(pick.symbol) }
+                    )
+                }
+            }
+        } else if (uiState.selectedRadarFilter == RadarFilter.HIGH_OPPORTUNITY) {
+            if (highOpportunityFiltered.isEmpty()) {
+                item(key = "high_opp_empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, marketColors.cardBorder, RoundedCornerShape(18.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Şu an uygun yüksek alım fırsatı yok (0)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Yalnızca nihai kararı AL olan, veto kuralına takılmayan ve skoru 75 üzeri hisseler bu listede gösterilir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (uiState.selectedHighOpportunityFilter != HighOpportunityFilter.ALL) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = { onSelectHighOpportunityFilter(HighOpportunityFilter.ALL) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = marketColors.bullish,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            ) {
+                                Text("Tüm Fırsatları Göster (%3+)")
+                            }
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    items = highOpportunityFiltered,
+                    key = { _, item -> "high_opp_${uiState.selectedHighOpportunityFilter.name}_${item.symbol}" }
+                ) { index, item ->
+                    HighOpportunityStockCard(
+                        rank = index + 1,
+                        item = item,
+                        isFavorite = item.symbol in uiState.settings.favoriteSymbols,
+                        onClick = { onOpenStock(item.symbol) },
+                        onToggleFavorite = { onToggleFavorite(item.symbol) }
+                    )
+                }
+            }
         } else if (candidates.isEmpty()) {
             item(key = "radar_empty") {
                 Column(
@@ -289,7 +415,7 @@ fun PreBreakoutRadarScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Filtreyi 'En Güçlü Adaylar' yaparak tüm yükseliş öncesi kurulumları görebilirsiniz.",
+                        text = "Filtreyi 'Yüksek Fırsat' veya 'Yükseliş Öncesi' yaparak aktif fırsatları görebilirsiniz.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -297,14 +423,17 @@ fun PreBreakoutRadarScreen(
             }
         } else {
             items(candidates, key = { "radar_${uiState.selectedRadarFilter.name}_${it.symbol}" }) { analysis ->
+                val finalDecision = uiState.finalDecisionFor(analysis)
                 if (uiState.selectedRadarFilter == RadarFilter.DAILY_PICKS) {
                     DailyCandidateCard(
                         analysis = analysis,
+                        finalDecision = finalDecision,
                         onClick = { onOpenStock(analysis.symbol) }
                     )
                 } else {
                     PreBreakoutRadarCard(
                         analysis = analysis,
+                        finalDecision = finalDecision,
                         onClick = { onOpenStock(analysis.symbol) }
                     )
                 }
@@ -323,6 +452,7 @@ fun PreBreakoutRadarScreen(
 
 @Composable
 private fun RadarHeroCard(
+    highOpportunityCount: Int,
     highReadinessCount: Int,
     squeezeCount: Int,
     avgUpsidePct: Double?,
@@ -331,7 +461,8 @@ private fun RadarHeroCard(
     autoRefreshEnabled: Boolean,
     secondsUntilNextRefresh: Int,
     lastSyncedMillis: Long?,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onOpenHighOpportunities: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     val gradient = Brush.linearGradient(
@@ -426,14 +557,18 @@ private fun RadarHeroCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             RadarKpiTile(
-                label = "Hazır Aday",
-                value = "$highReadinessCount Hisse",
+                label = "Yüksek Fırsat",
+                value = "$highOpportunityCount Hisse",
                 accent = marketColors.bullish,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenHighOpportunities)
+                    .testTag("hero_high_opportunity_tile")
             )
             RadarKpiTile(
-                label = "Sıkışma",
-                value = "$squeezeCount Squeeze",
+                label = "Hazır / Sıkışma",
+                value = "$highReadinessCount / $squeezeCount",
                 accent = marketColors.neutral,
                 modifier = Modifier.weight(1f)
             )
@@ -452,6 +587,7 @@ private fun DailyTopPickSpotlightCard(
     topPicks: List<StockAnalysis>,
     masterReports: Map<String, MasterDecisionReport>,
     depths: Map<String, MarketDepthProfile>,
+    decisionFor: (StockAnalysis) -> FinalConsensusDecision,
     onOpenStock: (String) -> Unit
 ) {
     val marketColors = LocalMarketColors.current
@@ -460,8 +596,8 @@ private fun DailyTopPickSpotlightCard(
     val daily = active.dailySetup
     val master = masterReports[active.symbol]
     val liveDepth = depths[active.symbol]
-    val displayScore = master?.masterScore ?: daily.dailyScore
-    val displayVerdict = master?.verdict?.label ?: daily.verdict.label
+    val activeDecision = decisionFor(active)
+    val displayScore = activeDecision.finalScore100
     val isUp = active.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
 
@@ -500,18 +636,10 @@ private fun DailyTopPickSpotlightCard(
                     color = marketColors.neutral
                 )
             }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(marketColors.bullishContainer)
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = displayVerdict,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = marketColors.bullish
-                )
-            }
+            SimpleVerdictBadge(
+                verdict = activeDecision.simpleDecision,
+                score100 = activeDecision.finalScore100
+            )
         }
 
         if (topPicks.size > 1) {
@@ -794,25 +922,14 @@ private fun DailySpotTile(
 @Composable
 private fun DailyCandidateCard(
     analysis: StockAnalysis,
+    finalDecision: FinalConsensusDecision,
     onClick: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
     val daily = analysis.dailySetup
     val isUp = analysis.changePercent >= 0.0
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
-
-    val verdictAccent = when (daily.verdict) {
-        DailyVerdict.TOP_PICK -> marketColors.bullish
-        DailyVerdict.STRONG_DAILY -> marketColors.emaFast
-        DailyVerdict.WATCH -> marketColors.neutral
-        DailyVerdict.AVOID -> marketColors.bearish
-    }
-    val verdictBg = when (daily.verdict) {
-        DailyVerdict.TOP_PICK -> marketColors.bullishContainer
-        DailyVerdict.STRONG_DAILY -> MaterialTheme.colorScheme.surfaceContainerHigh
-        DailyVerdict.WATCH -> marketColors.neutralContainer
-        DailyVerdict.AVOID -> marketColors.bearishContainer
-    }
+    val verdictAccent = simpleVerdictAccentColor(finalDecision.simpleDecision)
 
     Column(
         modifier = Modifier
@@ -828,7 +945,7 @@ private fun DailyCandidateCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ReadinessScoreRing(score = daily.dailyScore, accent = verdictAccent)
+            ReadinessScoreRing(score = finalDecision.finalScore100, accent = verdictAccent)
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -840,18 +957,10 @@ private fun DailyCandidateCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(verdictBg)
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = daily.verdict.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = verdictAccent
-                        )
-                    }
+                    SimpleVerdictBadge(
+                        verdict = finalDecision.simpleDecision,
+                        score100 = finalDecision.finalScore100
+                    )
                 }
                 Text(
                     text = analysis.displayName,
@@ -968,6 +1077,7 @@ private fun RadarKpiTile(
 @Composable
 private fun PreBreakoutRadarCard(
     analysis: StockAnalysis,
+    finalDecision: FinalConsensusDecision,
     onClick: () -> Unit
 ) {
     val marketColors = LocalMarketColors.current
@@ -977,7 +1087,7 @@ private fun PreBreakoutRadarCard(
     val changeColor = if (isUp) marketColors.bullish else marketColors.bearish
 
     val stageAccent = stageAccentColor(setup.stage)
-    val stageBg = stageContainerColor(setup.stage)
+    val verdictAccent = simpleVerdictAccentColor(finalDecision.simpleDecision)
 
     Column(
         modifier = Modifier
@@ -985,8 +1095,8 @@ private fun PreBreakoutRadarCard(
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(
-                width = if (setup.readinessScore >= 72) 1.3.dp else 1.dp,
-                color = if (setup.readinessScore >= 72) stageAccent.copy(alpha = 0.55f) else marketColors.cardBorder,
+                width = if (finalDecision.isOpportunity) 1.3.dp else 1.dp,
+                color = if (finalDecision.isOpportunity) marketColors.bullish.copy(alpha = 0.55f) else marketColors.cardBorder,
                 shape = RoundedCornerShape(20.dp)
             )
             .clickable(onClick = onClick)
@@ -998,8 +1108,8 @@ private fun PreBreakoutRadarCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             ReadinessScoreRing(
-                score = setup.readinessScore,
-                accent = stageAccent
+                score = finalDecision.finalScore100,
+                accent = verdictAccent
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1012,18 +1122,10 @@ private fun PreBreakoutRadarCard(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(stageBg)
-                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = setup.stage.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = stageAccent
-                        )
-                    }
+                    SimpleVerdictBadge(
+                        verdict = finalDecision.simpleDecision,
+                        score100 = finalDecision.finalScore100
+                    )
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(

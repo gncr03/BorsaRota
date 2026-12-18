@@ -110,7 +110,7 @@ fun ScannerScreen(
             )
         }
 
-        if (uiState.analyses.size < uiState.catalogTotalCount) {
+        if (uiState.analyses.size < uiState.catalogTotalCount || uiState.fullScanStatusMessage != null) {
             item(key = "scanner_full_catalog_cta") {
                 Row(
                     modifier = Modifier
@@ -127,7 +127,12 @@ fun ScannerScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = if (uiState.isFullCatalogScanning) {
-                                "Tüm BIST Taranıyor (${uiState.analyses.size} / ${uiState.catalogTotalCount}) • Durdur"
+                                val progressHint = if (uiState.fullScanTotalCount > 0) {
+                                    " • ${uiState.fullScanProcessedCount}/${uiState.fullScanTotalCount}"
+                                } else {
+                                    ""
+                                }
+                                "Tüm BIST Taranıyor (${uiState.analyses.size} Hisse$progressHint) • Durdur"
                             } else {
                                 "Tüm BIST Hisselerini Tara (${uiState.analyses.size}/${uiState.catalogTotalCount})"
                             },
@@ -135,7 +140,8 @@ fun ScannerScreen(
                             color = marketColors.bullish
                         )
                         Text(
-                            text = "Yıldız, Ana ve Alt Pazar dahil ${uiState.catalogTotalCount} BIST hissesi eklendi — arayarak anında AI + canlı analiz açabilirsiniz",
+                            text = uiState.fullScanStatusMessage
+                                ?: "Yıldız, Ana ve Alt Pazar dahil ${uiState.catalogTotalCount} BIST hissesi eklendi — arayarak anında AI + canlı analiz açabilirsiniz",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -295,10 +301,15 @@ fun ScannerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SignalFilter.entries.forEach { filter ->
+                        val chipText = when (filter) {
+                            SignalFilter.HIGH_OPPORTUNITY,
+                            SignalFilter.BUY_OPPORTUNITY -> "${filter.label} (${uiState.highOpportunityList.size})"
+                            else -> filter.label
+                        }
                         FilterChip(
                             selected = uiState.selectedSignalFilter == filter,
                             onClick = { onSignalFilterChange(filter) },
-                            label = { Text(filter.label, style = MaterialTheme.typography.labelMedium) },
+                            label = { Text(chipText, style = MaterialTheme.typography.labelMedium) },
                             modifier = Modifier.testTag("filter_signal_${filter.name}"),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = marketColors.bullishContainer,
@@ -385,7 +396,8 @@ fun ScannerScreen(
                     analysis = analysis,
                     isFavorite = analysis.symbol in uiState.settings.favoriteSymbols,
                     onClick = { onOpenStock(analysis.symbol) },
-                    onToggleFavorite = { onToggleFavorite(analysis.symbol) }
+                    onToggleFavorite = { onToggleFavorite(analysis.symbol) },
+                    finalDecision = uiState.finalDecisionFor(analysis)
                 )
             }
         }
@@ -500,7 +512,8 @@ fun WatchlistScreen(
                     analysis = analysis,
                     isFavorite = true,
                     onClick = { onOpenStock(analysis.symbol) },
-                    onToggleFavorite = { onToggleFavorite(analysis.symbol) }
+                    onToggleFavorite = { onToggleFavorite(analysis.symbol) },
+                    finalDecision = uiState.finalDecisionFor(analysis)
                 )
             }
         }

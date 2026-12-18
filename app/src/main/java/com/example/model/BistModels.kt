@@ -229,8 +229,12 @@ data class MarketIndexQuote(
     val name: String,
     val price: Double,
     val changeAmount: Double,
-    val changePercent: Double
-)
+    val changePercent: Double,
+    val ema20: Double? = null
+) {
+    val isBelowEma20: Boolean
+        get() = ema20 != null && ema20 > 0.0 && price < ema20
+}
 
 enum class DepthSourceResolution(val label: String) {
     INTRADAY_1M("1dk Canlı Kademe"),
@@ -449,6 +453,41 @@ data class UpsideOpportunity(
     val detectedAtMillis: Long
 )
 
+enum class HighOpportunityFilter(val label: String) {
+    ALL("Tümü (%3+)"),
+    UPSIDE_5("%5+ Potansiyel"),
+    UPSIDE_8("%8+ Yüksek"),
+    UPSIDE_12("%12+ Süper"),
+    IN_BUY_ZONE("Alım Bölgesinde")
+}
+
+data class HighOpportunityStock(
+    val analysis: StockAnalysis,
+    val symbol: String,
+    val displayName: String,
+    val sector: BistSector,
+    val bistTier: String,
+    val opportunityScore: Int,
+    val badgeLabel: String,
+    val currentPrice: Double,
+    val changePercent: Double,
+    val buyZoneLow: Double,
+    val buyZoneHigh: Double,
+    val target1: Double,
+    val target2: Double,
+    val stopLoss: Double,
+    val upsideTp1Pct: Double,
+    val upsideTp2Pct: Double,
+    val riskReward: Double,
+    val isInBuyZone: Boolean,
+    val isSqueezeActive: Boolean,
+    val masterScore: Int?,
+    val netMoneyFlowTl: Double,
+    val turnoverTl: Double,
+    val highlights: List<String>,
+    val finalDecision: SimpleVerdict = SimpleVerdict.AL
+)
+
 enum class AiTradeAction(val label: String) {
     STRONG_BUY("GÜÇLÜ AL"),
     BUY("KADEMELİ AL"),
@@ -542,6 +581,45 @@ sealed interface AiPreBreakoutUiState {
     data class Success(val result: AiPreBreakoutScanResult) : AiPreBreakoutUiState
     data class Error(val message: String) : AiPreBreakoutUiState
 }
+
+enum class SimpleVerdict(val label: String) {
+    AL("AL"),
+    BEKLE("BEKLE"),
+    SAT("SAT")
+}
+
+enum class ConsensusAlignment(val label: String) {
+    FULL_AGREEMENT("Tam Uyum"),
+    PARTIAL_AGREEMENT("Güçlü Uyum"),
+    CONFLICT_RESOLVED("Çelişkili sinyal")
+}
+
+data class FinalConsensusDecision(
+    val action: SignalAction,
+    val simpleDecision: SimpleVerdict,
+    val hasSignalConflict: Boolean,
+    val conflictBadge: String?,
+    val consensusScore: Int,
+    val finalScore100: Int,
+    val confidencePct: Int,
+    val sourceBadge: String,
+    val alignment: ConsensusAlignment,
+    val alignmentSummary: String,
+    val technicalLabel: String,
+    val masterLabel: String?,
+    val aiLabel: String?,
+    val includesAi: Boolean,
+    val vetoReason: String? = null
+) {
+    val isVetoed: Boolean
+        get() = vetoReason != null
+
+    val isOpportunity: Boolean
+        get() = simpleDecision == SimpleVerdict.AL &&
+            finalScore100 > 75 &&
+            !isVetoed
+}
+
 
 
 
