@@ -469,6 +469,16 @@ fun DailyTopThreePickCard(
             )
         }
 
+        Spacer(modifier = Modifier.height(8.dp))
+
+        StockFlowVolumeStrip(
+            turnoverTl = pick.analysis.turnoverTl,
+            netMoneyFlowTl = pick.analysis.netMoneyFlowTl,
+            volumeLots = pick.analysis.volume,
+            fiveDayMoneyFlowTl = pick.analysis.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("top3_flow_volume_${pick.symbol}")
+        )
+
         Spacer(modifier = Modifier.height(9.dp))
 
         // Fixed 100-Point Score Breakdown Chips

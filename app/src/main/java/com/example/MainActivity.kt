@@ -20,17 +20,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.CandlestickChart
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -157,15 +169,20 @@ class MainActivity : ComponentActivity() {
                 )
 
                 val pendingUpdate = uiState.availableUpdate
-                if (pendingUpdate != null) {
+                if (pendingUpdate != null && uiState.showUpdateDialog) {
                     AlertDialog(
                         onDismissRequest = { viewModel.dismissUpdateDialog() },
-                        title = { Text("Yeni Güncelleme Var") },
+                        title = { Text("Yeni Sürüm Hazır (v${pendingUpdate.latestVersionName})") },
                         text = {
                             Column {
                                 Text(
-                                    text = "Mevcut sürüm: v${pendingUpdate.currentVersionName} (${pendingUpdate.currentVersionCode})\nYeni sürüm: ${pendingUpdate.latestVersionName} (${pendingUpdate.latestVersionCode})",
+                                    text = "Mevcut sürüm: v${pendingUpdate.currentVersionName} (Kod ${pendingUpdate.currentVersionCode})\nYeni sürüm: v${pendingUpdate.latestVersionName} (Kod ${pendingUpdate.latestVersionCode})",
                                     style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    text = "\nUygulamayı cihazdan kaldırmadan doğrudan üzerine kurarak güncelleyebilirsiniz; takip listeniz ve ayarlarınız korunur.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                                 if (!pendingUpdate.changelog.isNullOrBlank()) {
                                     Text(
@@ -339,7 +356,48 @@ private fun MainContentHost(
     modifier: Modifier = Modifier
 ) {
     val activeSymbol = uiState.selectedSymbol
+    val marketColors = LocalMarketColors.current
     Column(modifier = modifier) {
+        val pendingUpdate = uiState.availableUpdate
+        if (pendingUpdate != null && !uiState.showUpdateDialog && activeSymbol == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(marketColors.bullishContainer)
+                    .border(1.dp, marketColors.bullish.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                    .clickable { viewModel.showUpdatePrompt() }
+                    .testTag("in_app_update_banner")
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = null,
+                        tint = marketColors.bullish,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Yeni sürüm v${pendingUpdate.latestVersionName} hazır • Kaldırmadan güncelle",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = marketColors.bullish
+                    )
+                }
+                Text(
+                    text = "İndir",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
         val alertBanner = uiState.activeAlertBanner
         if (alertBanner != null && activeSymbol == null) {
             LiveOpportunityAlertBanner(
@@ -442,6 +500,7 @@ private fun MainContentHost(
                     dailyPickJournal = uiState.dailyPickJournal,
                     hasNotificationPermission = uiState.hasNotificationPermission,
                     notificationStatusMessage = uiState.lastNotificationStatusMessage,
+                    availableUpdate = uiState.availableUpdate,
                     isCheckingUpdate = uiState.isCheckingUpdate,
                     updateStatusMessage = uiState.updateStatusMessage,
                     onOpenStock = viewModel::openStockDetail,
@@ -455,6 +514,7 @@ private fun MainContentHost(
                     onSendTestNotification = onRequestPermissionOrSendTest,
                     onSaveUpdateManifestUrl = viewModel::setUpdateManifestUrl,
                     onCheckUpdateNow = { viewModel.checkForAppUpdate(silent = false) },
+                    onInstallAvailableUpdate = { viewModel.showUpdatePrompt() },
                     modifier = Modifier.weight(1f)
                 )
             }

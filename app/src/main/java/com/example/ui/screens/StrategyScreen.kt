@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.data.AppUpdateInfo
 import com.example.data.UserSettings
 import com.example.model.DailyPickJournalSnapshot
 import com.example.model.RiskProfile
@@ -62,6 +63,7 @@ fun StrategyScreen(
     dailyPickJournal: DailyPickJournalSnapshot,
     hasNotificationPermission: Boolean,
     notificationStatusMessage: String?,
+    availableUpdate: AppUpdateInfo?,
     isCheckingUpdate: Boolean,
     updateStatusMessage: String?,
     onOpenStock: (String) -> Unit,
@@ -75,6 +77,7 @@ fun StrategyScreen(
     onSendTestNotification: () -> Unit,
     onSaveUpdateManifestUrl: (String) -> Unit,
     onCheckUpdateNow: () -> Unit,
+    onInstallAvailableUpdate: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val marketColors = LocalMarketColors.current
@@ -539,6 +542,26 @@ fun StrategyScreen(
                     }
                 }
 
+                if (availableUpdate != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = onInstallAvailableUpdate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("strategy_install_update_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = marketColors.bullish,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text(
+                            text = "v${availableUpdate.latestVersionName} (Kod ${availableUpdate.latestVersionCode}) • Kaldırmadan Güncelle",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
                 if (!updateStatusMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
@@ -547,6 +570,13 @@ fun StrategyScreen(
                         color = marketColors.bullish
                     )
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Her sürüm artışında (versionCode) aynı uygulama kimliği ve sabit imza sertifikası korunduğundan mevcut uygulamayı cihazdan kaldırmadan doğrudan üzerine güncelleme yapılır.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

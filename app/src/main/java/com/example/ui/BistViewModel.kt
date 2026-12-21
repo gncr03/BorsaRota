@@ -151,6 +151,7 @@ data class BistUiState(
     val lastNotificationStatusMessage: String? = null,
     val botState: BotStateSnapshot = BotStateSnapshot(),
     val availableUpdate: AppUpdateInfo? = null,
+    val showUpdateDialog: Boolean = false,
     val isCheckingUpdate: Boolean = false,
     val updateStatusMessage: String? = null,
     val secondsUntilNextRefresh: Int = 15,
@@ -363,6 +364,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     private var lastAppliedProfile: RiskProfile? = null
     private var isForeground: Boolean = true
     private var lastAutoRefreshResetAt: Long = 0L
+    private var lastUpdateCheckMillis: Long = 0L
+    private var dismissedUpdateVersionCode: Int = -1
     private var stabilityHistory: Map<String, UpsideOpportunityEngine.StabilityState> = emptyMap()
     private val inMemoryCooldowns = mutableMapOf<String, Long>()
 
@@ -418,6 +421,9 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
             val intervalMs = _uiState.value.settings.autoRefreshIntervalSec * 1000L
             if (_uiState.value.settings.autoRefreshEnabled && now - lastSync >= intervalMs) {
                 triggerLiveTickRefresh()
+            }
+            if (now - lastUpdateCheckMillis >= 10 * 60 * 1000L) {
+                checkForAppUpdate(silent = true)
             }
             restartAutoRefreshLoop()
         } else {
@@ -1768,17 +1774,20 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
     fun checkForAppUpdate(silent: Boolean = false, urlOverride: String? = null) {
         if (_uiState.value.isCheckingUpdate) return
         val targetUrl = urlOverride ?: _uiState.value.settings.updateManifestUrl
+        lastUpdateCheckMillis = System.currentTimeMillis()
         viewModelScope.launch {
             if (!silent) {
                 _uiState.update { it.copy(isCheckingUpdate = true, updateStatusMessage = null) }
             }
             when (val result = AppUpdateChecker.checkForUpdate(manifestUrl = targetUrl)) {
                 is UpdateCheckResult.UpdateAvailable -> {
+                    val shouldShowPopup = !silent || result.info.latestVersionCode > dismissedUpdateVersionCode
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
                             availableUpdate = result.info,
-                            updateStatusMessage = "Yeni sürüm bulundu: ${result.info.latestVersionName} (Kod ${result.info.latestVersionCode})"
+                            showUpdateDialog = shouldShowPopup,
+                            updateStatusMessage = "Yeni sürüm hazır: v${result.info.latestVersionName} (Kod ${result.info.latestVersionCode}) — kaldırmadan doğrudan güncellenir."
                         )
                     }
                 }
@@ -1786,6 +1795,8 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isCheckingUpdate = false,
+                            availableUpdate = null,
+                            showUpdateDialog = false,
                             updateStatusMessage = if (silent) it.updateStatusMessage else "Uygulamanız güncel (v${result.currentVersionName} • Kod ${result.currentVersionCode})."
                         )
                     }
@@ -1802,8 +1813,18 @@ class BistViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun showUpdatePrompt() {
+        if (_uiState.value.availableUpdate != null) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+        }
+    }
+
     fun dismissUpdateDialog() {
-        _uiState.update { it.copy(availableUpdate = null) }
+        val code = _uiState.value.availableUpdate?.latestVersionCode ?: -1
+        if (code > 0) {
+            dismissedUpdateVersionCode = code
+        }
+        _uiState.update { it.copy(showUpdateDialog = false) }
     }
 
     fun setUpdateManifestUrl(url: String) {

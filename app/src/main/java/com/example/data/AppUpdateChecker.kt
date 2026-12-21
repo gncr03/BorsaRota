@@ -20,6 +20,12 @@ data class AppVersionManifest(
     @Json(name = "notes") val notes: String? = null
 ) {
     val resolvedDownloadUrl: String?
+        get() = listOf(apkUrl, downloadUrl, releaseUrl)
+            .firstOrNull { !it.isNullOrBlank() }
+            ?.trim()
+            ?.takeIf { it.startsWith("https://", ignoreCase = true) }
+
+    val resolvedReleasePageUrl: String?
         get() = listOf(releaseUrl, downloadUrl, apkUrl)
             .firstOrNull { !it.isNullOrBlank() }
             ?.trim()
@@ -35,6 +41,7 @@ data class AppUpdateInfo(
     val latestVersionCode: Int,
     val latestVersionName: String,
     val openUrl: String,
+    val releasePageUrl: String = openUrl,
     val changelog: String?
 )
 
@@ -46,8 +53,9 @@ sealed interface UpdateCheckResult {
 
 /**
  * Policy-compliant version checker for BIST Analiz (BorsaRota).
- * Reads version.json on launch and compares remote versionCode against BuildConfig.VERSION_CODE.
- * Update handoff opens the HTTPS release/download page via Intent.ACTION_VIEW in the browser.
+ * Reads version.json on launch/resume and compares remote versionCode against BuildConfig.VERSION_CODE.
+ * Update handoff opens the HTTPS APK/release download link via Intent.ACTION_VIEW so Android updates
+ * the installed app in-place when versionCode rises with the same applicationId & signing certificate.
  */
 object AppUpdateChecker {
 
@@ -70,6 +78,7 @@ object AppUpdateChecker {
 
         if (manifest.versionCode > currentVersionCode) {
             val targetUrl = manifest.resolvedDownloadUrl ?: FALLBACK_RELEASES_URL
+            val releaseUrl = manifest.resolvedReleasePageUrl ?: FALLBACK_RELEASES_URL
             return UpdateCheckResult.UpdateAvailable(
                 AppUpdateInfo(
                     currentVersionCode = currentVersionCode,
@@ -78,6 +87,7 @@ object AppUpdateChecker {
                     latestVersionName = manifest.versionName?.takeIf { it.isNotBlank() }
                         ?: "v${manifest.versionCode}",
                     openUrl = targetUrl,
+                    releasePageUrl = releaseUrl,
                     changelog = manifest.resolvedChangelog
                 )
             )
@@ -99,9 +109,12 @@ object AppUpdateChecker {
             return@withContext UpdateCheckResult.Error("Güncelleme adresi https:// ile başlamalıdır.")
         }
         try {
+            val separator = if ('?' in cleanUrl) '&' else '?'
+            val freshUrl = "$cleanUrl${separator}t=${System.currentTimeMillis()}"
             val request = Request.Builder()
-                .url(cleanUrl)
-                .header("Cache-Control", "no-cache")
+                .url(freshUrl)
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Pragma", "no-cache")
                 .build()
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {

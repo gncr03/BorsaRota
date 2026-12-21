@@ -878,31 +878,43 @@ class TechnicalAnalysisEngineTest {
             "Default update URL must point to BorsaRota, not smarters-pro",
             com.example.data.AppUpdateChecker.DEFAULT_VERSION_JSON_URL.contains("BorsaRota")
         )
+        assertTrue(
+            "BuildConfig.VERSION_CODE must be synced from version.json (>= 2)",
+            BuildConfig.VERSION_CODE >= 2
+        )
 
         val newerJson = """
             {
               "versionCode": 3,
               "versionName": "1.2",
+              "apkUrl": "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
               "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
               "changelog": "Yeni robot iyileştirmeleri"
             }
         """.trimIndent()
         val newerResult = com.example.data.AppUpdateChecker.parseAndCompare(
             rawJson = newerJson,
-            currentVersionCode = 1,
-            currentVersionName = "1.0"
+            currentVersionCode = 2,
+            currentVersionName = "1.1"
         )
         assertTrue("Newer versionCode must yield UpdateAvailable", newerResult is com.example.data.UpdateCheckResult.UpdateAvailable)
         val info = (newerResult as com.example.data.UpdateCheckResult.UpdateAvailable).info
         assertEquals(3, info.latestVersionCode)
         assertEquals("1.2", info.latestVersionName)
-        assertEquals("https://github.com/gncr03/BorsaRota/releases/tag/v1.2", info.openUrl)
+        assertEquals(
+            "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
+            info.openUrl
+        )
+        assertEquals(
+            "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
+            info.releasePageUrl
+        )
 
-        val sameJson = """{"versionCode": 1, "versionName": "1.0"}"""
+        val sameJson = """{"versionCode": 2, "versionName": "1.1"}"""
         val sameResult = com.example.data.AppUpdateChecker.parseAndCompare(
             rawJson = sameJson,
-            currentVersionCode = 1,
-            currentVersionName = "1.0"
+            currentVersionCode = 2,
+            currentVersionName = "1.1"
         )
         assertTrue("Equal versionCode must yield UpToDate", sameResult is com.example.data.UpdateCheckResult.UpToDate)
     }

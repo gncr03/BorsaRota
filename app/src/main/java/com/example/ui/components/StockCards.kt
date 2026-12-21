@@ -501,6 +501,17 @@ fun StockScanCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        // Money Inflow/Outflow & Trading Volume Strip
+        StockFlowVolumeStrip(
+            turnoverTl = analysis.turnoverTl,
+            netMoneyFlowTl = analysis.netMoneyFlowTl,
+            volumeLots = analysis.volume,
+            fiveDayMoneyFlowTl = analysis.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("stock_flow_volume_${analysis.symbol}")
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         // Bottom Status & Risk/Reward metadata
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -528,6 +539,104 @@ fun StockScanCard(
                 style = NumericLabelStyle.copy(fontSize = 10.5.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+fun StockFlowVolumeStrip(
+    turnoverTl: Double,
+    netMoneyFlowTl: Double,
+    volumeLots: Long? = null,
+    fiveDayMoneyFlowTl: Double? = null,
+    modifier: Modifier = Modifier
+) {
+    val marketColors = LocalMarketColors.current
+    val safeTurnover = if (turnoverTl.isFinite()) turnoverTl.coerceAtLeast(0.0) else 0.0
+    val safeFlow = if (netMoneyFlowTl.isFinite()) netMoneyFlowTl else 0.0
+    val isInflow = safeFlow >= 0.0
+    val flowColor = if (isInflow) marketColors.bullish else marketColors.bearish
+    val flowContainer = if (isInflow) marketColors.bullishContainer.copy(alpha = 0.45f)
+    else marketColors.bearishContainer.copy(alpha = 0.45f)
+    val flowTitle = if (isInflow) "Para Girişi" else "Para Çıkışı"
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(MaterialTheme.colorScheme.background.copy(alpha = 0.65f))
+            .border(0.8.dp, marketColors.cardBorder, RoundedCornerShape(11.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Left: Trading Volume (TL + optional lot)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "İşlem Hacmi",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = BistFormatters.formatCompactTl(safeTurnover),
+                    style = NumericBodyStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (volumeLots != null && volumeLots > 0L) {
+                    Text(
+                        text = "(${BistFormatters.formatVolume(volumeLots)} lot)",
+                        style = NumericLabelStyle.copy(fontSize = 9.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Right: Net Money Inflow / Outflow (+ optional 5-day flow)
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(flowContainer)
+                .border(0.8.dp, flowColor.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (isInflow) Icons.Filled.TrendingUp else Icons.Filled.TrendingDown,
+                contentDescription = flowTitle,
+                tint = flowColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = flowTitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = flowColor.copy(alpha = 0.9f)
+                )
+                val flowMain = BistFormatters.formatSignedCompactTl(safeFlow)
+                val flow5Suffix = fiveDayMoneyFlowTl
+                    ?.takeIf { it.isFinite() }
+                    ?.let { " • 5G ${BistFormatters.formatSignedCompactTl(it)}" }
+                    .orEmpty()
+                Text(
+                    text = "$flowMain$flow5Suffix",
+                    style = NumericLabelStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                    color = flowColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

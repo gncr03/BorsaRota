@@ -80,6 +80,7 @@ import com.example.ui.components.LiveSyncStatusPill
 import com.example.ui.components.MacroNewsPulseCard
 import com.example.ui.components.MarketErrorCard
 import com.example.ui.components.SimpleVerdictBadge
+import com.example.ui.components.StockFlowVolumeStrip
 import com.example.ui.components.UpsideOpportunitiesCard
 import com.example.ui.components.simpleVerdictAccentColor
 import com.example.ui.theme.LocalMarketColors
@@ -760,6 +761,15 @@ private fun DailyTopPickSpotlightCard(
             )
         }
 
+        Spacer(modifier = Modifier.height(8.dp))
+        StockFlowVolumeStrip(
+            turnoverTl = active.turnoverTl,
+            netMoneyFlowTl = active.netMoneyFlowTl,
+            volumeLots = active.volume,
+            fiveDayMoneyFlowTl = active.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("spotlight_flow_volume_${active.symbol}")
+        )
+
         if (master != null) {
             Spacer(modifier = Modifier.height(8.dp))
             val forecastAccent = when {
@@ -1026,14 +1036,23 @@ private fun DailyCandidateCard(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+        StockFlowVolumeStrip(
+            turnoverTl = analysis.turnoverTl,
+            netMoneyFlowTl = analysis.netMoneyFlowTl,
+            volumeLots = analysis.volume,
+            fiveDayMoneyFlowTl = analysis.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("daily_flow_volume_${analysis.symbol}")
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Hacim ${BistFormatters.formatCompactTl(analysis.turnoverTl)} • Akış ${BistFormatters.formatSignedCompactTl(analysis.netMoneyFlowTl)}",
+                text = "RSI ${analysis.rsi14.toInt()} • MFI ${analysis.mfi14.toInt()}",
                 style = NumericLabelStyle.copy(fontSize = 10.5.sp),
-                color = if (analysis.netMoneyFlowTl >= 0.0) marketColors.bullish else marketColors.bearish
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
                 text = "R/Ö ${BistFormatters.formatRiskReward(daily.riskReward1)}",
@@ -1253,6 +1272,16 @@ private fun PreBreakoutRadarCard(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        StockFlowVolumeStrip(
+            turnoverTl = analysis.turnoverTl,
+            netMoneyFlowTl = analysis.netMoneyFlowTl,
+            volumeLots = analysis.volume,
+            fiveDayMoneyFlowTl = analysis.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("radar_flow_volume_${analysis.symbol}")
+        )
 
         Spacer(modifier = Modifier.height(8.dp))
 

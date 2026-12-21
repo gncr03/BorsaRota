@@ -556,9 +556,20 @@ private fun FlowRankCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Hacim: ${BistFormatters.formatCompactTl(analysis.turnoverTl)} (${BistFormatters.formatVolume(analysis.volume)} lot)",
+                    text = when (category) {
+                        FlowCategory.MOST_TRADED -> {
+                            val flowLabel = if (analysis.netMoneyFlowTl >= 0.0) "Giriş" else "Çıkış"
+                            "$flowLabel: ${BistFormatters.formatSignedCompactTl(analysis.netMoneyFlowTl)} • ${BistFormatters.formatVolume(analysis.volume)} lot"
+                        }
+                        else ->
+                            "Hacim: ${BistFormatters.formatCompactTl(analysis.turnoverTl)} (${BistFormatters.formatVolume(analysis.volume)} lot)"
+                    },
                     style = NumericLabelStyle.copy(fontSize = 11.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = when (category) {
+                        FlowCategory.MOST_TRADED ->
+                            if (analysis.netMoneyFlowTl >= 0.0) marketColors.bullish else marketColors.bearish
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
                 Text(
                     text = when (category) {

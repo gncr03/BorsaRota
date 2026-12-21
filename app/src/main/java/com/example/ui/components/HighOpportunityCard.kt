@@ -441,15 +441,25 @@ fun HighOpportunityStockCard(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        StockFlowVolumeStrip(
+            turnoverTl = item.turnoverTl,
+            netMoneyFlowTl = item.netMoneyFlowTl,
+            volumeLots = item.analysis.volume,
+            fiveDayMoneyFlowTl = item.analysis.fiveDayMoneyFlowTl,
+            modifier = Modifier.testTag("high_opp_flow_volume_${item.symbol}")
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "R/Ö ${BistFormatters.formatRiskReward(item.riskReward)} • Akış ${BistFormatters.formatSignedCompactTl(item.netMoneyFlowTl)}",
+                text = "R/Ö ${BistFormatters.formatRiskReward(item.riskReward)} • RSI ${item.analysis.rsi14.toInt()} • MFI ${item.analysis.mfi14.toInt()}",
                 style = NumericLabelStyle.copy(fontSize = 10.5.sp),
-                color = if (item.netMoneyFlowTl >= 0.0) marketColors.bullish else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

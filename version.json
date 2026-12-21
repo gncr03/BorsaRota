@@ -1,6 +1,7 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0",
+  "versionCode": 2,
+  "versionName": "1.1",
+  "apkUrl": "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
   "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/latest",
-  "changelog": "BIST Analiz 7 katmanlı canlı karar motoru, %2-%3 kararlı yükseliş bildirimleri ve Midas uyumlu %1-%2 Mikro Al-Sat Robotu."
+  "changelog": "Her hisse kartında canlı para giriş/çıkışı ve işlem hacmi görünümü, tek nihai karar (AL/BEKLE/SAT) ve cihazdan kaldırmadan doğrudan sürüm yükseltme desteği."
 }

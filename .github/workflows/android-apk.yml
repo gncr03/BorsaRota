@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -29,6 +32,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+
+      - name: Read app version from version.json
+        run: |
+          VERSION_CODE=$(python3 -c 'import json; print(json.load(open("version.json"))["versionCode"])')
+          VERSION_NAME=$(python3 -c 'import json; print(json.load(open("version.json"))["versionName"])')
+          CHANGELOG=$(python3 -c 'import json; print(json.load(open("version.json")).get("changelog", ""))')
+          echo "APP_VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          {
+            echo "APP_CHANGELOG<<EOF"
+            echo "$CHANGELOG"
+            echo "EOF"
+          } >> "$GITHUB_ENV"
 
       - name: Ensure debug keystore exists
         run: |
@@ -60,9 +76,9 @@ jobs:
           fi
 
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --tests "com.example.TechnicalAnalysisEngineTest" --tests "com.example.AiStockAdvisorServiceTest" --no-daemon --stacktrace
+        run: gradle :app:testDebugUnitTest --tests "com.example.TechnicalAnalysisEngineTest" --tests "com.example.DailyTopThreeEngineTest" --tests "com.example.AiStockAdvisorServiceTest" --no-daemon --stacktrace
 
-      - name: Prepare Release signing keystore
+      - name: Prepare stable Release signing keystore (preserves in-place upgrades)
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -74,12 +90,15 @@ jobs:
             S_PASS="$SECRET_STORE_PASSWORD"
             K_PASS="${SECRET_KEY_PASSWORD:-$SECRET_STORE_PASSWORD}"
           else
-            S_PASS="$(openssl rand -hex 16)"
-            K_PASS="$S_PASS"
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -storepass "$S_PASS" -alias upload -keypass "$K_PASS" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=BIST Analiz,O=BorsaRota,C=TR"
+            # Reuse the repository's deterministic debug.keystore keypair under alias 'upload'
+            # so every release APK has the exact same signing certificate and updates in-place
+            # on Android devices without requiring uninstalling previous versions.
+            S_PASS="android"
+            K_PASS="android"
+            keytool -importkeystore \
+              -srckeystore debug.keystore -srcstorepass android -srcalias androiddebugkey -srckeypass android \
+              -destkeystore "$KEYSTORE_FILE" -deststorepass "$S_PASS" -destalias upload -destkeypass "$K_PASS" \
+              -noprompt
           fi
           echo "::add-mask::$S_PASS"
           echo "::add-mask::$K_PASS"
@@ -90,8 +109,32 @@ jobs:
       - name: Build Release APK (Phone-Ready with App Check)
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
+      - name: Prepare versioned APK outputs
+        run: |
+          mkdir -p dist
+          APK_SRC=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "$APK_SRC" "dist/BIST-Analiz.apk"
+          cp "$APK_SRC" "dist/BIST-Analiz-v${APP_VERSION_NAME}.apk"
+
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BIST-Analiz-APK
-          path: app/build/outputs/apk/release/*.apk
+          name: BIST-Analiz-v${{ env.APP_VERSION_NAME }}-APK
+          path: dist/*.apk
+
+      - name: Publish GitHub Release for in-place app updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${APP_VERSION_NAME}"
+          TITLE="BIST Analiz v${APP_VERSION_NAME} (Kod ${APP_VERSION_CODE})"
+          NOTES="${APP_CHANGELOG:-Yeni sürüm yayınlandı. Uygulamayı cihazdan kaldırmadan doğrudan üzerine kurarak güncelleyebilirsiniz.}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/BIST-Analiz.apk "dist/BIST-Analiz-v${APP_VERSION_NAME}.apk" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" dist/BIST-Analiz.apk "dist/BIST-Analiz-v${APP_VERSION_NAME}.apk" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              --latest
+          fi

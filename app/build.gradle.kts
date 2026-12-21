@@ -12,12 +12,30 @@ android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
+  val versionManifestText = providers
+    .fileContents(rootProject.layout.projectDirectory.file("version.json"))
+    .asText
+    .orElse("")
+    .get()
+  val syncedVersionCode = Regex(""""versionCode"\s*:\s*(\d+)""")
+    .find(versionManifestText)
+    ?.groupValues
+    ?.get(1)
+    ?.toIntOrNull()
+    ?: 2
+  val syncedVersionName = Regex(""""versionName"\s*:\s*"([^"]+)"""")
+    .find(versionManifestText)
+    ?.groupValues
+    ?.get(1)
+    ?.takeIf { it.isNotBlank() }
+    ?: "1.1"
+
   defaultConfig {
     applicationId = "com.aistudio.bistanaliz.kvrxqm"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = syncedVersionCode
+    versionName = syncedVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

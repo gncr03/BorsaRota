@@ -459,6 +459,14 @@ private fun UpsideOpportunityRow(
             }
         }
 
+        Spacer(modifier = Modifier.height(7.dp))
+
+        StockFlowVolumeStrip(
+            turnoverTl = opportunity.turnoverTl,
+            netMoneyFlowTl = opportunity.netMoneyFlowTl,
+            modifier = Modifier.testTag("upside_flow_volume_${opportunity.symbol}")
+        )
+
         Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = opportunity.summaryReason,
