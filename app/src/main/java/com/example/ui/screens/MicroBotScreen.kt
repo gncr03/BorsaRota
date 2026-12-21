@@ -129,7 +129,7 @@ fun MicroBotScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Midas'ın SPK/güvenlik kuralları nedeniyle dış uygulamalardan otomatik emir doldurma API'si yoktur. 'Midas'ı Aç' düğmesi yüklü Midas uygulamasını doğrudan açar; hisse, lot, hedef ve stop bilgilerini panoya kopyalayıp bildirim çubuğuna sabitler.",
+                    text = "Midas, SPK ve aracı kurum güvenlik kuralları gereği dış uygulamalardan otomatik emir doldurmaya izin vermez. 'Midas'ı Aç' düğmesi Midas'ı hisse bağlantısıyla açmayı dener, hisse kodunu aramaya yapıştırmak üzere panoya kopyalar ve Midas'tan çıkmadan Lot / Alış / Hedef kopyalayabilmeniz için bildirim çubuğuna hızlı tuşlar ekler.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -224,17 +224,16 @@ fun MicroBotScreen(
                         clipboardFeedback = "${pos.symbol} Midas emir kartı panoya kopyalandı (${pos.quantityLots} lot • Hedef ${BistFormatters.formatPricePlain(pos.targetSellPrice)} ₺)."
                     },
                     onLaunchMidas = {
-                        val ticket = MicroScalpBotEngine.formatMidasOrderTicket(pos)
-                        copyToClipboard(context, ticket)
+                        copyToClipboard(context, pos.symbol, label = "Midas Hisse Kodu")
                         val notifPosted = UpsideNotificationHelper.notifyMidasOrderSheet(context, pos)
-                        val launched = launchMidasApp(context)
+                        val launched = launchMidasApp(context, pos.symbol)
                         clipboardFeedback = when {
                             launched && notifPosted ->
-                                "Midas açıldı • ${pos.symbol} (${pos.quantityLots} Lot) emir bilgileri panoya kopyalandı ve bildirim çubuğuna eklendi."
+                                "Midas açıldı • '${pos.symbol}' kodu panoya kopyalandı; bildirim çubuğundan tek dokunuşla Lot (${pos.quantityLots}), Alış ve Hedef kopyalayabilirsiniz."
                             launched ->
-                                "Midas açıldı • ${pos.symbol} (${pos.quantityLots} Lot) emir bilgileri panoya kopyalandı."
+                                "Midas açıldı • '${pos.symbol}' hisse kodu panoya kopyalandı (Midas aramasına yapıştırabilirsiniz)."
                             else ->
-                                "${pos.symbol} emir kartı kopyalandı (Midas uygulaması cihazda bulunamadı, web sayfası açıldı)."
+                                "'${pos.symbol}' panoya kopyalandı (Midas uygulaması cihazda bulunamadı, Midas hisse sayfası açıldı)."
                         }
                     },
                     onManualClose = { onManualClosePosition(pos.id) }
@@ -1006,9 +1005,9 @@ private fun formatPct(v: Double): String {
     }
 }
 
-private fun copyToClipboard(context: Context, text: String) {
+private fun copyToClipboard(context: Context, text: String, label: String = "Midas Emir Kartı") {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Midas Emir Kartı", text))
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
 internal val MIDAS_PACKAGE_CANDIDATES = listOf(
@@ -1016,8 +1015,38 @@ internal val MIDAS_PACKAGE_CANDIDATES = listOf(
     "com.getmidas.midas"
 )
 
-internal fun resolveMidasLaunchIntent(context: Context): Intent? {
+internal fun buildMidasStockWebUrl(symbol: String): String {
+    val slug = symbol.trim()
+        .removeSuffix(".IS")
+        .lowercase(Locale.US)
+        .filter { it.isLetterOrDigit() }
+    return if (slug.isNotEmpty()) {
+        "https://www.getmidas.com/canli-borsa/$slug-hisse/"
+    } else {
+        "https://www.getmidas.com/canli-borsa/"
+    }
+}
+
+internal fun resolveMidasLaunchIntent(context: Context, symbol: String? = null): Intent? {
     val pm = context.packageManager
+    val stockUrl = symbol?.takeIf { it.isNotBlank() }?.let { buildMidasStockWebUrl(it) }
+
+    // 1. If the installed Midas app explicitly declares an Android App Link for the stock page,
+    //    target it directly inside Midas so login routes straight to the selected stock.
+    if (stockUrl != null) {
+        val stockUri = Uri.parse(stockUrl)
+        for (pkg in MIDAS_PACKAGE_CANDIDATES) {
+            val stockAppLinkIntent = Intent(Intent.ACTION_VIEW, stockUri).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (stockAppLinkIntent.resolveActivity(pm) != null) {
+                return stockAppLinkIntent
+            }
+        }
+    }
+
+    // 2. Otherwise launch the installed Midas app cleanly.
     for (pkg in MIDAS_PACKAGE_CANDIDATES) {
         val directLaunch = pm.getLaunchIntentForPackage(pkg)
         if (directLaunch != null) {
@@ -1037,8 +1066,8 @@ internal fun resolveMidasLaunchIntent(context: Context): Intent? {
     return null
 }
 
-private fun launchMidasApp(context: Context): Boolean {
-    val launchIntent = resolveMidasLaunchIntent(context)
+private fun launchMidasApp(context: Context, symbol: String): Boolean {
+    val launchIntent = resolveMidasLaunchIntent(context, symbol)
     if (launchIntent != null) {
         return runCatching {
             context.startActivity(launchIntent)
@@ -1046,7 +1075,7 @@ private fun launchMidasApp(context: Context): Boolean {
         }.getOrDefault(false)
     }
     return runCatching {
-        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.getmidas.com/")).apply {
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(buildMidasStockWebUrl(symbol))).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(webIntent)

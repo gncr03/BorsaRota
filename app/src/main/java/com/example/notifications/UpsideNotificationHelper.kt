@@ -244,20 +244,36 @@ object UpsideNotificationHelper {
         )
 
         val tr = Locale("tr", "TR")
-        val entryStr = String.format(tr, "%.2f ₺", position.entryPrice)
-        val tpStr = String.format(tr, "%.2f ₺", position.targetSellPrice)
+        val entryPlain = String.format(tr, "%.2f", position.entryPrice)
+        val tpPlain = String.format(tr, "%.2f", position.targetSellPrice)
         val slStr = String.format(tr, "%.2f ₺", position.stopLossPrice)
         val costStr = String.format(tr, "%,.2f ₺", position.costTl)
         val pctStr = String.format(tr, "+%%%.1f", position.targetProfitPct)
+        val lotValue = position.quantityLots.toString()
 
-        val title = "Midas Hazır Emir: ${position.symbol} • ${position.quantityLots} Lot"
-        val shortLine = "Alış $entryStr • Hedef $tpStr • Stop $slStr"
+        fun buildCopyAction(requestSeed: String, buttonTitle: String, label: String, value: String): NotificationCompat.Action {
+            val copyIntent = Intent(context, MidasOrderCopyReceiver::class.java).apply {
+                action = MidasOrderCopyReceiver.ACTION_COPY_MIDAS_FIELD
+                putExtra(MidasOrderCopyReceiver.EXTRA_LABEL, label)
+                putExtra(MidasOrderCopyReceiver.EXTRA_VALUE, value)
+            }
+            val copyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                (requestSeed + "_" + position.symbol).hashCode(),
+                copyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Action.Builder(0, buttonTitle, copyPendingIntent).build()
+        }
+
+        val title = "Midas Hazır Emir: ${position.symbol} • $lotValue Lot"
+        val shortLine = "Alış $entryPlain ₺ • Hedef $tpPlain ₺ • Stop $slStr"
         val detailLine = buildString {
-            append("Hisse: ${position.symbol} (${position.quantityLots} Lot • $costStr)\n")
-            append("Alış / Giriş: $entryStr\n")
-            append("Hedef Satış (TP): $tpStr ($pctStr)\n")
+            append("Hisse Kodu: ${position.symbol} (Panoya kopyalandı — Midas aramaya yapıştırın)\n")
+            append("Adet: $lotValue Lot ($costStr)\n")
+            append("Alış / Giriş: $entryPlain ₺  |  Hedef Satış: $tpPlain ₺ ($pctStr)\n")
             append("Zarar Kes (SL): $slStr\n")
-            append("Midas'a giriş yaptıktan sonra bu değerlerle emrinizi onaylayabilirsiniz.")
+            append("Aşağıdaki butonlarla Midas'tan çıkmadan tek dokunuşla kopyalayıp yapıştırabilirsiniz.")
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -266,8 +282,12 @@ object UpsideNotificationHelper {
             .setContentText(shortLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detailLine))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pendingIntent)
+            .addAction(buildCopyAction("midas_lot", "Lot: $lotValue", "Lot", lotValue))
+            .addAction(buildCopyAction("midas_entry", "Alış: $entryPlain", "Alış Fiyatı", entryPlain))
+            .addAction(buildCopyAction("midas_tp", "Hedef: $tpPlain", "Hedef Satış", tpPlain))
             .build()
 
         return try {
