@@ -180,7 +180,11 @@ class MainActivity : ComponentActivity() {
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Text(
-                                    text = "\nUygulamayı cihazdan kaldırmadan doğrudan üzerine kurarak güncelleyebilirsiniz; takip listeniz ve ayarlarınız korunur.",
+                                    text = if (pendingUpdate.isDirectApkLink) {
+                                        "\nDoğrulanmış APK doğrudan indirilir (GitHub sayfasına girmenize gerek kalmaz). İndirme bitince açarak mevcut uygulamayı kaldırmadan doğrudan güncelleyebilirsiniz."
+                                    } else {
+                                        "\nUygulamayı cihazdan kaldırmadan doğrudan üzerine kurarak güncelleyebilirsiniz; takip listeniz ve ayarlarınız korunur."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -204,7 +208,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.testTag("update_now_button")
                             ) {
-                                Text("Şimdi Güncelle")
+                                Text(if (pendingUpdate.isDirectApkLink) "İndir ve Güncelle" else "Şimdi Güncelle")
                             }
                         },
                         dismissButton = {

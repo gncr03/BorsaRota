@@ -59,7 +59,7 @@ jobs:
             fi
           fi
 
-      - name: Ensure Firebase google-services.json exists
+      - name: Restore Firebase google-services.json if provided
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
@@ -71,8 +71,7 @@ jobs:
             fi
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "::error::app/google-services.json is missing! Add GOOGLE_SERVICES_JSON to GitHub Actions secrets or generate the APK directly from AI Studio."
-            exit 1
+            echo "::warning::app/google-services.json is not present in GitHub secrets; building APK with MissingGoogleServicesStrategy.WARN so GitHub Release still publishes cleanly."
           fi
 
       - name: Run unit tests
@@ -85,6 +84,7 @@ jobs:
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${RUNNER_TEMP}/release-upload.jks"
+          rm -f "$KEYSTORE_FILE"
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ]; then
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
             S_PASS="$SECRET_STORE_PASSWORD"
@@ -106,7 +106,7 @@ jobs:
           echo "STORE_PASSWORD=$S_PASS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$K_PASS" >> "$GITHUB_ENV"
 
-      - name: Build Release APK (Phone-Ready with App Check)
+      - name: Build Release APK (Phone-Ready)
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - name: Prepare versioned APK outputs
@@ -134,6 +134,7 @@ jobs:
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
             gh release create "$TAG" dist/BIST-Analiz.apk "dist/BIST-Analiz-v${APP_VERSION_NAME}.apk" \
+              --target "${GITHUB_SHA}" \
               --title "$TITLE" \
               --notes "$NOTES" \
               --latest

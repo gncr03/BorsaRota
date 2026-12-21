@@ -1,7 +1,7 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1",
+  "versionCode": 3,
+  "versionName": "1.2",
   "apkUrl": "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
   "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/latest",
-  "changelog": "Her hisse kartında canlı para giriş/çıkışı ve işlem hacmi görünümü, tek nihai karar (AL/BEKLE/SAT) ve cihazdan kaldırmadan doğrudan sürüm yükseltme desteği."
+  "changelog": "Doğrulanmış doğrudan APK güncelleme bağlantısı, otomatik GitHub Release yayını ve her hissede canlı para giriş/çıkışı ile işlem hacmi."
 }

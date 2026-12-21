@@ -879,42 +879,76 @@ class TechnicalAnalysisEngineTest {
             com.example.data.AppUpdateChecker.DEFAULT_VERSION_JSON_URL.contains("BorsaRota")
         )
         assertTrue(
-            "BuildConfig.VERSION_CODE must be synced from version.json (>= 2)",
-            BuildConfig.VERSION_CODE >= 2
+            "BuildConfig.VERSION_CODE must be synced from version.json (>= 3)",
+            BuildConfig.VERSION_CODE >= 3
+        )
+
+        val ownerRepo = com.example.data.AppUpdateChecker.extractGitHubOwnerRepo(
+            com.example.data.AppUpdateChecker.DEFAULT_VERSION_JSON_URL
+        )
+        assertEquals("gncr03" to "BorsaRota", ownerRepo)
+
+        val releaseWithApkJson = """
+            {
+              "tag_name": "v1.2",
+              "html_url": "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
+              "assets": [
+                {
+                  "name": "BIST-Analiz-v1.2.apk",
+                  "browser_download_url": "https://github.com/gncr03/BorsaRota/releases/download/v1.2/BIST-Analiz-v1.2.apk"
+                },
+                {
+                  "name": "BIST-Analiz.apk",
+                  "browser_download_url": "https://github.com/gncr03/BorsaRota/releases/download/v1.2/BIST-Analiz.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(
+            "https://github.com/gncr03/BorsaRota/releases/download/v1.2/BIST-Analiz.apk",
+            com.example.data.AppUpdateChecker.extractDirectApkUrlFromReleaseJson(releaseWithApkJson)
+        )
+
+        val emptyReleaseJson = """{"tag_name": "v1.2", "assets": []}"""
+        assertEquals(
+            "Empty release without APK asset must return null to avoid broken update popups",
+            null,
+            com.example.data.AppUpdateChecker.extractDirectApkUrlFromReleaseJson(emptyReleaseJson)
         )
 
         val newerJson = """
             {
-              "versionCode": 3,
-              "versionName": "1.2",
+              "versionCode": 4,
+              "versionName": "1.3",
               "apkUrl": "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
-              "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
+              "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/tag/v1.3",
               "changelog": "Yeni robot iyileştirmeleri"
             }
         """.trimIndent()
         val newerResult = com.example.data.AppUpdateChecker.parseAndCompare(
             rawJson = newerJson,
-            currentVersionCode = 2,
-            currentVersionName = "1.1"
+            currentVersionCode = 3,
+            currentVersionName = "1.2"
         )
         assertTrue("Newer versionCode must yield UpdateAvailable", newerResult is com.example.data.UpdateCheckResult.UpdateAvailable)
         val info = (newerResult as com.example.data.UpdateCheckResult.UpdateAvailable).info
-        assertEquals(3, info.latestVersionCode)
-        assertEquals("1.2", info.latestVersionName)
+        assertEquals(4, info.latestVersionCode)
+        assertEquals("1.3", info.latestVersionName)
+        assertTrue("apkUrl must be recognized as direct APK link", info.isDirectApkLink)
         assertEquals(
             "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
             info.openUrl
         )
         assertEquals(
-            "https://github.com/gncr03/BorsaRota/releases/tag/v1.2",
+            "https://github.com/gncr03/BorsaRota/releases/tag/v1.3",
             info.releasePageUrl
         )
 
-        val sameJson = """{"versionCode": 2, "versionName": "1.1"}"""
+        val sameJson = """{"versionCode": 3, "versionName": "1.2"}"""
         val sameResult = com.example.data.AppUpdateChecker.parseAndCompare(
             rawJson = sameJson,
-            currentVersionCode = 2,
-            currentVersionName = "1.1"
+            currentVersionCode = 3,
+            currentVersionName = "1.2"
         )
         assertTrue("Equal versionCode must yield UpToDate", sameResult is com.example.data.UpdateCheckResult.UpToDate)
     }
