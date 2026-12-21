@@ -228,6 +228,59 @@ object UpsideNotificationHelper {
         }
     }
 
+    fun notifyMidasOrderSheet(context: Context, position: com.example.model.BotPosition): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        ensureChannel(context)
+
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_SYMBOL, position.symbol)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ("midas_order_" + position.symbol).hashCode(),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val tr = Locale("tr", "TR")
+        val entryStr = String.format(tr, "%.2f ₺", position.entryPrice)
+        val tpStr = String.format(tr, "%.2f ₺", position.targetSellPrice)
+        val slStr = String.format(tr, "%.2f ₺", position.stopLossPrice)
+        val costStr = String.format(tr, "%,.2f ₺", position.costTl)
+        val pctStr = String.format(tr, "+%%%.1f", position.targetProfitPct)
+
+        val title = "Midas Hazır Emir: ${position.symbol} • ${position.quantityLots} Lot"
+        val shortLine = "Alış $entryStr • Hedef $tpStr • Stop $slStr"
+        val detailLine = buildString {
+            append("Hisse: ${position.symbol} (${position.quantityLots} Lot • $costStr)\n")
+            append("Alış / Giriş: $entryStr\n")
+            append("Hedef Satış (TP): $tpStr ($pctStr)\n")
+            append("Zarar Kes (SL): $slStr\n")
+            append("Midas'a giriş yaptıktan sonra bu değerlerle emrinizi onaylayabilirsiniz.")
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(shortLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detailLine))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context).notify(
+                8000 + (position.symbol.hashCode() and 0x7FFF),
+                notification
+            )
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     fun syncBackgroundScanner(context: Context, enabled: Boolean) {
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             ?: return

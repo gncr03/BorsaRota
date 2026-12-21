@@ -1,7 +1,7 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2",
+  "versionCode": 4,
+  "versionName": "1.3",
   "apkUrl": "https://github.com/gncr03/BorsaRota/releases/latest/download/BIST-Analiz.apk",
   "releaseUrl": "https://github.com/gncr03/BorsaRota/releases/latest",
-  "changelog": "Doğrulanmış doğrudan APK güncelleme bağlantısı, otomatik GitHub Release yayını ve her hissede canlı para giriş/çıkışı ile işlem hacmi."
+  "changelog": "Yüklü Midas uygulamasının (com.getmidas.app) doğrudan açılması düzeltildi, Android 11+ paket görünürlüğü eklendi ve Midas emir bilgileri bildirim çubuğuna sabitlendi."
 }

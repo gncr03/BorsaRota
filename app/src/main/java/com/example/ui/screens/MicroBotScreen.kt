@@ -67,6 +67,7 @@ import com.example.model.BotPosition
 import com.example.model.BotStateSnapshot
 import com.example.model.BotTradeRecord
 import com.example.model.MicroBotConfig
+import com.example.notifications.UpsideNotificationHelper
 import com.example.ui.BistFormatters
 import com.example.ui.theme.LocalMarketColors
 import com.example.ui.theme.NumericBodyStyle
@@ -128,7 +129,7 @@ fun MicroBotScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Midas'ın dış uygulamalara açık resmi emir API'si bulunmadığından robot canlı BIST fiyatlarıyla otomatik kağıt-işlem yürütür, %1–%2 alım/satım anında telefonunuza bildirim gönderir ve tek dokunuşla Midas'a hazır emir kartı oluşturur.",
+                    text = "Midas'ın SPK/güvenlik kuralları nedeniyle dış uygulamalardan otomatik emir doldurma API'si yoktur. 'Midas'ı Aç' düğmesi yüklü Midas uygulamasını doğrudan açar; hisse, lot, hedef ve stop bilgilerini panoya kopyalayıp bildirim çubuğuna sabitler.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -225,11 +226,15 @@ fun MicroBotScreen(
                     onLaunchMidas = {
                         val ticket = MicroScalpBotEngine.formatMidasOrderTicket(pos)
                         copyToClipboard(context, ticket)
+                        val notifPosted = UpsideNotificationHelper.notifyMidasOrderSheet(context, pos)
                         val launched = launchMidasApp(context)
-                        clipboardFeedback = if (launched) {
-                            "${pos.symbol} emir kartı kopyalandı ve Midas açıldı."
-                        } else {
-                            "${pos.symbol} emir kartı kopyalandı (Midas uygulaması cihazda bulunamadı)."
+                        clipboardFeedback = when {
+                            launched && notifPosted ->
+                                "Midas açıldı • ${pos.symbol} (${pos.quantityLots} Lot) emir bilgileri panoya kopyalandı ve bildirim çubuğuna eklendi."
+                            launched ->
+                                "Midas açıldı • ${pos.symbol} (${pos.quantityLots} Lot) emir bilgileri panoya kopyalandı."
+                            else ->
+                                "${pos.symbol} emir kartı kopyalandı (Midas uygulaması cihazda bulunamadı, web sayfası açıldı)."
                         }
                     },
                     onManualClose = { onManualClosePosition(pos.id) }
@@ -1006,10 +1011,35 @@ private fun copyToClipboard(context: Context, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText("Midas Emir Kartı", text))
 }
 
+internal val MIDAS_PACKAGE_CANDIDATES = listOf(
+    "com.getmidas.app",
+    "com.getmidas.midas"
+)
+
+internal fun resolveMidasLaunchIntent(context: Context): Intent? {
+    val pm = context.packageManager
+    for (pkg in MIDAS_PACKAGE_CANDIDATES) {
+        val directLaunch = pm.getLaunchIntentForPackage(pkg)
+        if (directLaunch != null) {
+            return directLaunch.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        val mainLauncherIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (mainLauncherIntent.resolveActivity(pm) != null) {
+            return mainLauncherIntent
+        }
+    }
+    return null
+}
+
 private fun launchMidasApp(context: Context): Boolean {
-    val launchIntent = context.packageManager.getLaunchIntentForPackage("com.getmidas.midas")
+    val launchIntent = resolveMidasLaunchIntent(context)
     if (launchIntent != null) {
-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             context.startActivity(launchIntent)
             true
